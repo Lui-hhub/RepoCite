@@ -156,6 +156,9 @@ def parser() -> argparse.ArgumentParser:
     measure.add_argument(
         "--repeats", type=int, default=1, help="Extra calls for representative queries (default: 1)"
     )
+    measure.add_argument(
+        "--concurrency", type=int, default=None, help="Override runner concurrency (1-32)"
+    )
     measure.add_argument("--export", type=Path)
     importer = command("import-results")
     importer.add_argument("--batch", required=True)
@@ -215,6 +218,9 @@ def parser() -> argparse.ArgumentParser:
     evaluation.add_argument("--intents", nargs="+")
     evaluation.add_argument("--export", type=Path)
     evaluation.add_argument("--probe-batch")
+    evaluation.add_argument(
+        "--concurrency", type=int, default=None, help="Override runner concurrency (1-32)"
+    )
     reporting = command("report")
     reporting.add_argument("--open", action="store_true")
     resume = command("resume")
@@ -465,6 +471,10 @@ def dispatch(args) -> dict:
         return verify_proposal(workspace, args.file.resolve())
     if args.command == "measure":
         config = load_runner(args.runner, workspace.root, args.config)
+        if args.concurrency is not None:
+            config = RunnerConfig.model_validate(
+                {**config.model_dump(), "concurrency": args.concurrency}
+            )
         if args.export and config.kind != "manual":
             raise RepoCiteError("--export requires a manual runner")
         batch = create_batch(workspace, args.runner, config, args.phase, args.repeats)
@@ -583,10 +593,15 @@ def dispatch(args) -> dict:
             "feedback": data,
         }
     if args.command == "evaluate":
+        config = load_runner(args.runner, workspace.root, args.config)
+        if args.concurrency is not None:
+            config = RunnerConfig.model_validate(
+                {**config.model_dump(), "concurrency": args.concurrency}
+            )
         return evaluate(
             workspace,
             args.runner,
-            load_runner(args.runner, workspace.root, args.config),
+            config,
             commit=args.commit,
             change_id=args.change,
             metadata_updated=args.metadata_updated,

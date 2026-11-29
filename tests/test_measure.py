@@ -102,9 +102,13 @@ def test_recover_raw_before_db_commit(frozen, tmp_path, monkeypatch):
 
 
 def test_changed_config_not_comparable(frozen, tmp_path):
+    assert RunnerConfig(command=["echo", "{query}"]).concurrency == 5
     config, _, _ = cli_config(tmp_path)
     batch = create_batch(frozen, "fixture", config)
     execute_batch(frozen, batch["batch_id"])
+    # Changing scheduling knobs keeps baseline comparable.
+    tuned = config.model_copy(update={"concurrency": 5, "timeout_seconds": 240})
+    assert ensure_comparable(frozen, "fixture", tuned)["batch_id"] == batch["batch_id"]
     config.parser = "auto_markdown"
     with pytest.raises(RepoCiteError, match="differs"):
         ensure_comparable(frozen, "fixture", config)

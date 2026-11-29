@@ -3,7 +3,7 @@ kind = "cli"
 command = ["codex", "--search", "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only", "--json", "{prompt}"]
 parser = "codex_jsonl"
 timeout_seconds = 120
-concurrency = 2
+concurrency = 5
 
 [runners.claude]
 command = ["claude", "-p", "{prompt}", "--output-format", "json"]
@@ -17,7 +17,7 @@ parser = "gemini_json"
 command = ["/usr/local/bin/my-search-agent", "--prompt-file", "{prompt_file}"]
 parser = "strict_json"
 timeout_seconds = 120
-concurrency = 2
+concurrency = 5
 
 [runners.chatgpt_web]
 kind = "manual"

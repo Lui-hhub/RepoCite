@@ -10,7 +10,7 @@ from datetime import datetime
 from repocite import db
 from repocite.core.common import RepoCiteError, new_id, now, write_json
 from repocite.core.gaps import analyze_gaps
-from repocite.core.measure import read_observation
+from repocite.core.measure import batch_runner_identity_hash, read_observation
 from repocite.core.validators import frozen_queries
 from repocite.core.workspace import Workspace
 
@@ -188,10 +188,10 @@ def report(workspace: Workspace) -> dict:
         comparable = bool(
             baseline
             and post
+            and batch_runner_identity_hash(baseline) == batch_runner_identity_hash(post)
             and all(
                 baseline[field] == post[field]
                 for field in (
-                    "runner_command_hash",
                     "prompt_hash",
                     "query_set_hash",
                     "repeats",

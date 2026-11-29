@@ -14,6 +14,7 @@ from repocite.core.common import RepoCiteError, digest, now, read_json
 from repocite.core.github import public_github_client
 from repocite.core.measure import (
     batch_row,
+    batch_runner_identity_hash,
     create_batch,
     ensure_comparable,
     execute_batch,
@@ -269,7 +270,7 @@ def evaluate(
             if (
                 probe["phase"] != "probe"
                 or probe["runner_name"] != runner_name
-                or probe["runner_command_hash"] != baseline["runner_command_hash"]
+                or batch_runner_identity_hash(probe) != batch_runner_identity_hash(baseline)
             ):
                 raise RepoCiteError(
                     "--probe-batch must match this run and runner's probe configuration"

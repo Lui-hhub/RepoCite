@@ -158,7 +158,7 @@ class RunnerConfig(Contract):
         "auto_markdown"
     )
     timeout_seconds: int = Field(default=120, ge=1, le=3600)
-    concurrency: int = Field(default=2, ge=1, le=32)
+    concurrency: int = Field(default=5, ge=1, le=32)
     pass_env: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")

@@ -65,11 +65,20 @@ def latest_baseline(workspace: Workspace, runner_name: str) -> dict:
     return dict(row)
 
 
+def runner_identity_hash(config: RunnerConfig) -> str:
+    """Hash runner behavior fields while allowing concurrency/timeout tuning across phases."""
+    return json_digest(config.model_dump(exclude={"concurrency", "timeout_seconds"}))
+
+
+def batch_runner_identity_hash(batch: dict) -> str:
+    return runner_identity_hash(RunnerConfig.model_validate_json(batch["config_json"]))
+
+
 def ensure_comparable(workspace: Workspace, runner_name: str, config: RunnerConfig) -> dict:
     baseline = latest_baseline(workspace, runner_name)
     if baseline["total_completed"] != baseline["total_planned"]:
         raise RepoCiteError("Complete the baseline successfully before evaluation")
-    if baseline["runner_command_hash"] != json_digest(config.model_dump()):
+    if batch_runner_identity_hash(baseline) != runner_identity_hash(config):
         raise RepoCiteError(
             "Runner configuration differs from baseline; restore its original config"
         )
@@ -138,7 +147,7 @@ def create_batch(
         "run_id": workspace.run_id,
         "phase": phase,
         "runner_name": runner_name,
-        "runner_command_hash": json_digest(config.model_dump()),
+        "runner_command_hash": runner_identity_hash(config),
         "total_planned": len(calls),
         "created_at": now(),
         "config_json": json.dumps(config.model_dump()),
