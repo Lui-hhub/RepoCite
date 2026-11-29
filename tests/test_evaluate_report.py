@@ -142,9 +142,11 @@ def test_complete_reports(frozen, tmp_path, before, after, expected):
     assert result["repository"]["repo_id"] == "sampleco/atlas-kit"
     assert result["repository"]["base_commit"] == frozen.run["base_commit"]
     assert result["runners"]["manual"]["baseline"]["planned"] == 5
+    assert result["runners"]["manual"]["intents"]["i1"]["label"] == "CSV processing"
     assert Path(result["html"]).is_file() and Path(result["csv"]).is_file()
     assert "q1" in Path(result["csv"]).read_text(encoding="utf-8-sig")
     assert "sampleco/atlas-kit" in Path(result["html"]).read_text()
+    assert "按意图对照" in Path(result["html"]).read_text()
 
 
 def test_partial_unknown_and_no_post_are_insufficient(frozen, tmp_path):

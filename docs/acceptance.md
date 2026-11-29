@@ -27,8 +27,8 @@
 | §5 | `skill install [--target/--global]`，五条行为边界 | wheel 资源安装；Skill 包含禁止主会话自测、事实门槛、注入防护、审阅与发布边界 | 已交付；需真实使用会话持续遵守 |
 | §6 | 六张核心表、文件布局、状态、事件审计、命令追溯 | SQLite schema；run 快照、facts/queries/raw/proposals/reports 实际产物 | 已实现；查询主键按 run 作用域扩展并已文档化 |
 | §7、§8 | 所列 CLI、Python 3.10+、uv、轻依赖、测试与分发 | `cli.py --help`、`uv.lock`、3.10/3.11 测试、sdist/wheel；CI 矩阵配置 | 本地验证及 GitHub Python 3.10–3.13 CI 矩阵均已执行 |
-| §9 M3 | 真实维护仓库完整 `init → publish → evaluate → report`，首份真实前后对照 | RepoCite 自身已完成 16 次基线、事实提案校验与真实发布、源站核验、2 次独立软探针、16 次后测和报告；34 份 raw 哈希/会话 ID 复核通过 | **首轮流程已打通；自身测量的目录前缀存在品牌泄露风险，严格隔离轮次正在重采集** |
+| §9 M3 | 真实维护仓库完整 `init → publish → evaluate → report`，首份真实前后对照 | RepoCite 自身已完成 16 次基线、事实提案校验与真实发布、源站核验、2 次独立软探针、16 次后测和报告；34 份 raw 哈希/会话 ID 复核通过 | **严格隔离轮次已完成：中性目录、真实 16+16 盲测和 2 次独立探针；结果混合，版本 unknown** |
 
-首轮实盘证据及隔离限制见 [self-validation.md](self-validation.md)。验收完成证明工作流与台账可复查，
+严格实盘证据见 [self-validation.md](self-validation.md)，含限制的首轮记录单独保留。验收完成证明工作流与台账可复查，
 不代表曝光或引用提升。CLI 不会自动应用补丁、推送或修改远端元信息；维护者可由其获授权的
 Coding Agent 执行发布。本次 Description/Topics 保持不变。

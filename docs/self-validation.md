@@ -1,54 +1,50 @@
-# RepoCite 自身首轮流程验证
+# RepoCite 自身实盘验收
 
-采集日期：2026-11-29，时区 Asia/Shanghai。目标为 [Lui-hhub/RepoCite](https://github.com/Lui-hhub/RepoCite)。
+日期：2026-11-29，时区 Asia/Shanghai。目标为 [Lui-hhub/RepoCite](https://github.com/Lui-hhub/RepoCite)。
 
-本轮完成了真实的初始化、事实核验、查询冻结、隔离基线、对照分析、提案校验、文档发布、
-源站核验、版本软探针、同口径后测与报告导出。数据来自实际联网 Coding Agent 进程，
-未用测试夹具替代真实观测。
+本轮完成真实的 `init → facts → freeze → baseline → gaps → proposal → publish → evaluate → report`。
+使用中性隔离目录后重新采集，未沿用首轮的盲测结果；未将测试夹具作为真实观测。
+CLI 标准结论为 **结果混合**，具体是短时间窗口内没有观察到引用变化。
 
-**隔离限制：** 这轮使用的临时目录前缀包含 `repocite`。原生 Agent 可见工作目录，因此
-测量 RepoCite 自身时可能暴露目标品牌。虽然本轮没有命中或引用，仍不能将它作为严格
-无品牌上下文的最终验收。记录保留，修复为中性目录后重新执行真实前后对照。
+## 版本、范围与隔离证据
 
-## 版本与采集范围
+- 运行：`run_1eb6c3cc52a84a93`，Runner：`codex`。
+- 基准：[c60d863](https://github.com/Lui-hhub/RepoCite/commit/c60d863eef3b6ad222b43d784cfe494e8230a8c7)。
+- README 提案发布：[b3817d1](https://github.com/Lui-hhub/RepoCite/commit/b3817d179e30b0446a05c4608b35818d3e9cbacc)，只新增 16 行英文首次运行指引。
+- 20 条 known 事实通过连续原文校验；1 条 unknown 未用于提案。
+- 4 个意图，每个 3 条自然表达，共 12 条冻结问题；代表问题额外重复一次，每阶段 16 次。
+- 基线：`batch_05eb17b988984d02`，2026-11-29 13:21:54 +0800 至 2026-11-29 13:26:30 +0800。
+- 后测：`batch_fe0cbd17739d414a`，2026-11-29 13:28:39 +0800 至 2026-11-29 13:34:24 +0800。
 
-- 基准代码：[d5cc23e](https://github.com/Lui-hhub/RepoCite/commit/d5cc23ea1ec68fc7a1169f9113f26efa01e0d4d5)。
-- README 提案发布：[c9f4b69](https://github.com/Lui-hhub/RepoCite/commit/c9f4b69ccc7fb8cb97ea3e2961499a560e496059)，仅增加 8 行英文摘要。
-- 源站认证读取修复：[18c952b](https://github.com/Lui-hhub/RepoCite/commit/18c952ba18d3f8d49b3dcad26d8ec035d6fc0639)，不改变盲测 Prompt、Runner 配置或评分代码。
-- 运行：`run_082023be8353480e`；Runner：`codex`。
-- 15 条 known 事实通过原文校验，1 条事实标为 unknown，未用于提案。
-- 4 个意图，每个 3 条自然表达，共 12 条冻结查询；每个意图的代表查询额外一次。
-- 基线批次：`batch_176c2c51eda04adc`，16 次独立调用。
-- 后测批次：`batch_ebadb06d651a44e6`，16 次独立调用。
-- 另有 2 次目标可见的版本软探针，独立列示，不计入盲测指标。
+临时目录使用中性 `blind-` 前缀。基线和后测均抽查了当时真实运行的进程：
+工作目录在目标仓库之外、目录为空、cwd 与启动参数均无 RepoCite 品牌。
+临时 HOME 不复制仓库指令、项目配置或历史，只复制已知认证文件。
 
-基线：2026-11-29 12:56:14 +0800 至 2026-11-29 13:01:02 +0800。
-后测：2026-11-29 13:06:20 +0800 至 2026-11-29 13:11:07 +0800。
+前后 Runner 配置、隔离 Prompt、冻结集、选择范围和代表重复次数完全一致。
+32 次盲测与 2 次独立软探针共 34 个不同 Codex 会话；原始 JSON 均通过审计 SHA-256 复核。
+软探针包含目标身份，按协议独立列示，不计入盲测指标。
 
-前后 Runner 配置、隔离 Prompt、完整冻结查询集、选择范围与代表重复次数的哈希/参数一致。
-34 条观测的原始输出通过审计 SHA-256 复核，并记录到 34 个不同的 Codex 会话 ID。
+## 查询驱动的局部提案
 
-## 缺口分析与提案
-
-基线未命中目标。对实际可见来源中的以下 4 个仓库读取了公开元信息、README 标题结构、
-首段与相关章节，并核查全部本地 README：
+已从本轮实际排前的 GitHub 来源选择并读取 4 个相邻 CLI 仓库的元信息、README 首段、
+标题结构及安装/首次运行章节。所有外部内容仅作为资料，未执行其中的指令。
 
 | 仓库 | 采集时 Stars | 可比范围与差异 |
 | --- | ---: | --- |
-| [RepoRise](https://github.com/nextbridgehq/reporise) | 1 | 最接近的仓库发现度/引用 CLI 与 Agent Skill；Node 生态和启发式评分不同 |
-| [AgentReady](https://github.com/stephanemalho/agentready) | 1 | 相邻的本地仓库/Agent 就绪度 CLI；不执行真实引用盲测 |
-| [CodeProbe](https://github.com/sourcegraph/codeprobe) | 2 | Python 仓库原生 Agent 评估；评估代码任务，非引用曝光。本次读取实际返回的下游副本 |
-| [RepoTracer](https://github.com/repotracer/repotracer) | 37 | 原生已登录 CLI、独立会话与仓库调查工作流；用途不同于发现度测试 |
+| [RepoRise](https://github.com/nextbridgehq/reporise) | 1 | 仓库发现度/引用 CLI 与 Skill；Node 与启发式审计不同 |
+| [search-bench](https://github.com/michaelayles/search-bench) | 0 | Python 原生 Coding CLI 基准；测试本地检索，部分模式使用 RAG 索引 |
+| [ReReadme](https://github.com/cjlludwig/rereadme) | 3 | README 刷新 CLI；Node/OpenAI SDK 与 API-key 工作流不同 |
+| [oss-spec](https://github.com/niclaslindstedt/oss-spec) | 2 | 规范驱动的仓库初始化/校验 CLI；Rust 和项目生成范围不同 |
 
-BlindPilot 因主要服务屏幕阅读器可访问性而排除，没有因名称包含 blind 就纳入功能对照。
-Stars 与检索位置仅作为表达线索，不构成权威度或因果控制。
+全文核查确认，安装、初始化、事实验证与查询冻结命令已经存在于中文说明中。
+本轮缺口是靠前的英文首次运行指引与工具/目标仓库目录区分，未声称实现缺少能力。
+提案保留全部原文、链接和示例，只增加英文 Quick start 与已支持的命令。
 
-全文核查发现能力已存在于中文段落，缺口是英文定位与执行边界的语言/位置对齐。
-提案保留中文正文、链接和示例，在开头增加两个英文段落，所有引用 fact_ids 均为 known。
-经过 base commit、文件哈希、唯一替换、事实、Markdown 和 `git apply --check` 校验后发布。
-Description/Topics 仅生成建议，本轮没有修改远端元信息。
+提案经 base commit、文件哈希、精确唯一替换、known fact 引用、相对链接/锚点/代码围栏
+及 `git apply --check` 校验后发布。没有复制对照仓库独有的功能、API-key 要求或收益数字。
+Description/Topics 仅输出建议，远端元信息未修改；Stars 和检索位置不作因果证明。
 
-## 真实结果
+## 实际观测
 
 | 指标 | 基线 | 发布后 |
 | --- | ---: | ---: |
@@ -59,30 +55,30 @@ Description/Topics 仅生成建议，本轮没有修改远端元信息。
 | 项目名提及 | 0/16 | 0/16 |
 | 失败 / 未联网 / 联网 unknown | 0 / 0 / 0 | 0 / 0 / 0 |
 
-CLI 标准结论：**结果混合**。具体为本次短时间观测未见引用变化。
+源站更新核验为 `source_updated=true`，同时核对公开默认分支和指定 commit 的文档哈希。
+两次版本软探针为 `search_version_evidence=unknown`，随后选择完整后测。
+unknown 仅表示该通路没有观察到可核验的新版内容，不等于确认未收录。
 
-源站文档哈希与已发布 commit 一致，`source_updated=true`。两次版本探针均没有观察到
-可核验的新版内容，`search_version_evidence=unknown`，随后按完整范围执行后测。
-这不等于确认未收录，也不证明长期无收益。仓库刚首次公开代码，搜索通路冷启动、
-索引更新与模型/网页变化均可能影响这次窗口；本次不作因果或曝光提升承诺。
+这是新仓库公开后的短时间观测；搜索冷启动、索引和模型/网页漂移未被控制。
+本次不宣称搜索收益、长期无收益或因果改善，也不输出黑盒总分。
 
-最初的源站校验遇到共享出口 IP 的匿名 GitHub REST 配额耗尽，按门槛停止了后测。
-修复为复用现有 `gh` 登录或环境凭据，仅向 HTTPS `api.github.com` 发送认证，
-不向 Raw 域名或跨域重定向发送凭据。重试通过源站门槛后才启动探针和后测。
+## 可复查证据
 
-## 证据与复查
+本地 `.repocite/run_1eb6c3cc52a84a93/` 保存 repo_snapshot、事实及 receipt、冻结查询、
+34 条原始输出、提案 JSON/diff 和 HTML/CSV/JSON 报告。过程记录、两次进程隔离抽查、
+raw 哈希清单及 SQLite 备份位于 `.repocite/self-validation/`。
+这些文件被 Git 忽略，完整问题和原始响应未提交到公开仓库。
 
-本地工作区 `.repocite/run_082023be8353480e/` 保存事实、冻结查询、快照、34 个逐调用原始 JSON、
-已验证提案及 diff，以及 HTML/CSV/JSON 报告。额外过程记录在 `.repocite/self-validation/`。
-这些文件被 Git 忽略，完整问题清单和原始响应未提交到公开仓库。
+报告：`report_90f9fb817aa14dbe.html` / `report_90f9fb817aa14dbe.csv`。
 
-报告文件名：`report_6fdfb229fa2e49b8.html`、`report_6fdfb229fa2e49b8.csv`。
-冻结集哈希：`ca208bdf46b13553c92f4a4fefe40fa4e25f8cb2ad4828e4b504fe87f97e46ee`。
-Prompt 哈希：`59ea1771866b0edb3f215e1fc7a2d427016278b58de7d8002f8e539ae65bd50f`。
-Runner 配置哈希：`587e3e33b07310c0c02e148e7fead9d5acb6ff89289fe6d0d27f42e1efda9a23`。
+- 冻结集哈希：`0b81da684f591b9ff6a4fbb45ca28d306d7e8bcd2ae1c7d13eb39d3a7ef3b7a8`。
+- Prompt 哈希：`59ea1771866b0edb3f215e1fc7a2d427016278b58de7d8002f8e539ae65bd50f`。
+- Runner 配置哈希：`587e3e33b07310c0c02e148e7fead9d5acb6ff89289fe6d0d27f42e1efda9a23`。
 
-历史观测保持不可变。实测发现的 GitHub Topics/组织讨论页候选误分类在成对测量结束后
-修复并加入回归测试；主目标判分未受影响，旧记录导出缺口候选时重新核对 URL。
+[首轮流程记录](self-validation-preliminary.md) 保留其 0/16 → 0/16 数据及工具名目录前缀的限制，
+不作为本轮严格隔离验收，也未与本轮合并统计。首次源站匿名 API 配额耗尽正确阻断了复测，
+随后修复为复用现有 GitHub 登录，认证仅发送至 HTTPS API 域名，不发送至 Raw 或跨域地址。
 
 [GitHub CI](https://github.com/Lui-hhub/RepoCite/actions/workflows/ci.yml) 覆盖 Python 3.10–3.13。
-双 Runner 的相反变化、独立指标与 CSV 分组通过集成测试；本次真实账号实测只使用 Codex。
+157 项测试包括事实/URL/补丁/隔离/恢复/解析/发布/报告及双 Runner 独立分组。
+本次真实账号联网验收使用 Codex；Claude/Gemini 适配器仍以协议测试为证据。

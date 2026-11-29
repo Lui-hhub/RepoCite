@@ -284,6 +284,9 @@ def report(workspace: Workspace) -> dict:
         intents = {}
         for intent in sorted({q["intent_id"] for q in queries.values()}):
             intents[intent] = {
+                "label": next(
+                    q["intent_label"] for q in queries.values() if q["intent_id"] == intent
+                ),
                 "baseline": summarize(
                     [o for o in before if queries[o["query_id"]]["intent_id"] == intent]
                 ),
@@ -458,6 +461,27 @@ def report(workspace: Workspace) -> dict:
                 f"<tr><td>{metric}</td><td>{cell('baseline')}</td><td>{cell('post_eval')}</td></tr>"
             )
         cards += "</table></section>"
+        cards += (
+            f'<section class="scroll"><h3>{esc(name)} · 按意图对照</h3><table><tr><th>意图</th>'
+        )
+        cards += "<th>主来源命中</th><th>正文引用</th><th>项目提及</th><th>成功调用</th></tr>"
+        for intent_id, intent_summary in summary["intents"].items():
+            cards += (
+                f"<tr><td>{esc(intent_summary['label'])}<br><small>{esc(intent_id)}</small></td>"
+            )
+            for metric in METRICS:
+                counts = []
+                for phase in ("baseline", "post_eval"):
+                    observed = intent_summary[phase][metric]
+                    counts.append(
+                        f"{observed['hits']}/{observed['observed']}"
+                        if observed["observed"]
+                        else "unknown"
+                    )
+                cards += f"<td>{counts[0]} → {counts[1]}</td>"
+            before, after = intent_summary["baseline"], intent_summary["post_eval"]
+            cards += f"<td>{before['ok']}/{before['planned']} → {after['ok']}/{after['planned']}</td></tr>"
+        cards += "</table><small>基线 → 发布后；指标分母仅包含已知观测，unknown 单独保留。</small></section>"
     details = "".join(
         "<tr>"
         + "".join(
