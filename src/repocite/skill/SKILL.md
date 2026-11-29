@@ -33,11 +33,24 @@ Run `repocite --help` and `repocite schemas --output .repocite/schemas` for exac
 JSON contracts. Work in a committed, clean document snapshot and keep `.repocite/` out
 of public version control (add `.repocite/` to `.gitignore`).
 
-### Step 1: Doctor & Initialize
+### Step 1: Doctor & Initialize (`hitl` vs `fast` Mode)
+
+Choose workflow mode based on user preference (default `hitl`):
+- **`hitl` (Human-in-the-Loop, default)**: Ask the user (or accept from chat) 1–2
+  plain-language **seed queries** describing what a normal user actually wants
+  (e.g. `"有没有能让我的仓库更容易被AI检索到的工具？"`) and target language
+  (`en|zh|both|auto`). Pause at query review and proposal review via `repocite review`.
+- **`fast` (Autonomous mode)**: Initial seed queries are optional; proceed
+  autonomously through facts, query lint/freeze, baseline, gap diagnosis, and
+  proposal generation without waiting for mid-run confirmation, then present the
+  verified proposal, `.diff`, and review UI link to the user at the end.
+  (Hard boundaries—no fake measurements, no direct document edits/pushes without
+  authorization, exact quote provenance—apply in **both** modes.)
 
 ```bash
 repocite doctor --runner codex
-repocite init --repo https://github.com/OWNER/REPO --local . --files README.md
+repocite init --repo https://github.com/OWNER/REPO --local . --files README.md \
+  --mode hitl --lang auto [--seed-query "USER_GOAL_QUERY"]
 ```
 Declare all editable files with `--files`, official docs with `--docs-url`, forbidden
 brand/alias terms with `--forbid`, and `--ambiguous-name` if the repo name is a
@@ -57,20 +70,23 @@ repocite facts verify --run ID
 
 ### Step 3: Modular Query Drafting, Linting & Human Review
 
-First fetch the current workspace-tailored query guidelines:
+First fetch the current workspace-tailored query guidelines (you can also pass
+`--lang` or extra `--seed-query` values):
 
 ```bash
-repocite queries prompt --run ID
+repocite queries prompt --run ID [--lang auto|en|zh|both] [--seed-query "..."]
 ```
 
 Draft `.repocite/ID/queries.json` as `{"queries": [...]}` (`query_id`, `intent_id`,
 `intent_label`, `query_text`, `is_representative`, optional `query_type` and `language`):
-- Default to 4–5 intents × 3 natural paraphrases, with **exactly one** representative
-  query per intent.
-- Ensure at least **60%** of queries are `tool_discovery` ("Which open-source CLI...")
-  or `alternative_comparison` rather than DIY `problem_solution` ("How can I...").
-- Derive questions from real user upstream problems; do not stack 3+ internal README
-  details into one over-specified sentence.
+- Start from **what end goal a normal user wants**, NOT internal technical
+  mechanisms or README jargon. Use any provided `seed_queries` as your anchor for
+  tone and abstraction level.
+- Aim for a 3-tier funnel across 4–5 intents × 3 paraphrases (with **exactly one**
+  representative query per intent): ~45% plain-language outcome queries, ~35% common
+  scenario queries, ~20% advanced/differentiator queries.
+- Vary sentence openings naturally; do not copy long contiguous spans from local
+  README wording or stack 3+ internal constraints into a single checklist question.
 - Never include the project name, owner, URLs, or forbidden brands.
 
 Lint the draft (non-destructive, generates `.repocite/ID/queries_review.md`):
@@ -79,9 +95,12 @@ Lint the draft (non-destructive, generates `.repocite/ID/queries_review.md`):
 repocite queries lint --run ID
 ```
 
-Resolve any `howto_drift`, `over_specified`, or `tool_discovery_ratio` warnings where
-appropriate, then launch the background review server so the human can inspect and
-annotate `queries` in the browser, and send them the returned `url`:
+Review any `readme_mirroring`, `diy_howto_heavy`, `constraint_stacking`, or
+`template_monotony` warnings.
+- In **`hitl`** mode: launch the background review server so the human can inspect
+  and annotate `queries` in the browser, and send them the returned `url`:
+- In **`fast`** mode: once `lint` has no hard errors and warnings are addressed, you
+  may freeze immediately without waiting for human review.
 
 ```bash
 repocite review --run ID
@@ -101,8 +120,7 @@ If the human leaves feedback, read it and revise `queries.json`:
 repocite feedback --run ID --format md
 ```
 
-Once the human confirms the complete query list, freeze it (non-interactive `--yes`
-only after explicit human approval):
+Once confirmed (or after self-check in `fast` mode), freeze the queries:
 
 ```bash
 repocite queries freeze --run ID --yes

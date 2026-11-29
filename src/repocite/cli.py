@@ -32,6 +32,7 @@ from repocite.core.query_engine import (
     prepare_queries,
     query_generation_prompt,
     render_queries_review_md,
+    workspace_local_docs,
 )
 from repocite.core.reporter import gaps, report
 from repocite.core.validators import (
@@ -91,6 +92,25 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Record unknown public metadata without network requests",
     )
+    init.add_argument(
+        "--mode",
+        choices=["hitl", "fast"],
+        default="hitl",
+        help="Workflow mode: hitl (human-in-the-loop, default) or fast (autonomous)",
+    )
+    init.add_argument(
+        "--seed-query",
+        action="append",
+        dest="seed_queries",
+        default=[],
+        help="User's initial goal-oriented query (repeatable)",
+    )
+    init.add_argument(
+        "--lang",
+        choices=["auto", "en", "zh", "both"],
+        default="auto",
+        help="Target query language preference (default: auto)",
+    )
     doctor = command("doctor", run=False, runner=True)
     doctor.add_argument("--local", type=Path, default=Path.cwd())
     for name in ("facts", "proposal"):
@@ -105,6 +125,20 @@ def parser() -> argparse.ArgumentParser:
     for q_action in ("prompt", "lint", "freeze"):
         sub = queries_sub.add_parser(q_action)
         sub.add_argument("--run", required=True)
+        if q_action == "prompt":
+            sub.add_argument(
+                "--lang",
+                choices=["auto", "en", "zh", "both"],
+                default=None,
+                help="Override target query language preference",
+            )
+            sub.add_argument(
+                "--seed-query",
+                action="append",
+                dest="seed_queries",
+                default=[],
+                help="Additional initial goal-oriented query (repeatable)",
+            )
         if q_action == "freeze":
             sub.add_argument(
                 "--yes",
@@ -243,11 +277,17 @@ def dispatch(args) -> dict:
             offline=args.offline,
             forbidden_terms=args.forbid,
             project_name_ambiguous=args.ambiguous_name,
+            mode=args.mode,
+            seed_queries=args.seed_queries,
+            target_language=args.lang,
         )
         return {
             "run_id": workspace.run_id,
             "directory": str(workspace.directory),
             "base_commit": workspace.run["base_commit"],
+            "mode": args.mode,
+            "target_language": args.lang,
+            "seed_queries": workspace.snapshot.get("seed_queries", []),
             "next": "Create facts.json, then run facts verify",
         }
     if args.command == "doctor":
@@ -382,7 +422,14 @@ def dispatch(args) -> dict:
         return verify_facts(workspace)
     if args.command == "queries":
         if args.action == "prompt":
-            return {"run_id": workspace.run_id, "prompt": query_generation_prompt(workspace)}
+            return {
+                "run_id": workspace.run_id,
+                "prompt": query_generation_prompt(
+                    workspace,
+                    lang=args.lang,
+                    extra_seed_queries=args.seed_queries,
+                ),
+            }
         if args.action == "lint":
             return lint_queries(workspace)
         queries, removed = prepare_queries(workspace)
@@ -390,6 +437,7 @@ def dispatch(args) -> dict:
             queries,
             workspace.run["repo_id"],
             workspace.snapshot.get("forbidden_terms", []),
+            local_docs=workspace_local_docs(workspace),
         )
         for query in queries.queries:
             print(

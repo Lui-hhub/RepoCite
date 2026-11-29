@@ -165,7 +165,21 @@ def initialize(
     offline: bool = False,
     forbidden_terms: list[str] | None = None,
     project_name_ambiguous: bool = False,
+    mode: str = "hitl",
+    seed_queries: list[str] | None = None,
+    target_language: str = "auto",
 ) -> Workspace:
+    if mode not in {"hitl", "fast"}:
+        raise RepoCiteError(f"--mode must be 'hitl' or 'fast', got {mode!r}")
+    if target_language not in {"auto", "en", "zh", "both"}:
+        raise RepoCiteError(
+            f"--lang must be 'auto', 'en', 'zh', or 'both', got {target_language!r}"
+        )
+    cleaned_seeds = list(
+        dict.fromkeys(
+            cleaned for q in (seed_queries or []) if (cleaned := " ".join(str(q).split()))
+        )
+    )
     root = local.resolve()
     if Path(git(root, "rev-parse", "--show-toplevel")).resolve() != root:
         raise RepoCiteError("--local must be the Git repository root")
@@ -220,6 +234,9 @@ def initialize(
         "github_metadata": metadata,
         "forbidden_terms": forbidden_terms or [],
         "project_name_ambiguous": project_name_ambiguous,
+        "mode": mode,
+        "target_language": target_language,
+        "seed_queries": cleaned_seeds,
         "created_at": now(),
     }
     write_json(directory / "repo_snapshot.json", snapshot, exclusive=True)
