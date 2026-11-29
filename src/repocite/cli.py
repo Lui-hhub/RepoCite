@@ -37,7 +37,15 @@ from repocite.core.validators import (
 )
 from repocite.core.workspace import Workspace, initialize
 from repocite.models import Facts, ManualImport, Proposal, Queries, RunnerConfig, RunnerResult
-from repocite.review.server import DEFAULT_HOST, create_server, resolve_ttl, serve_with_ttl
+from repocite.review.server import (
+    DEFAULT_HOST,
+    create_server,
+    launch_background_review,
+    resolve_port,
+    resolve_ttl,
+    serve_with_ttl,
+    stop_existing_server,
+)
 from repocite.review.store import ensure_review_docs, load_feedback, render_feedback_md
 
 
@@ -140,6 +148,21 @@ def parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help="Auto-shutdown timeout in seconds, 0 to disable (default: REPOCITE_REVIEW_TTL_SECONDS or 10800)",
+    )
+    review_cmd.add_argument(
+        "--foreground",
+        action="store_true",
+        help="Run in the foreground instead of returning immediately in the background",
+    )
+    review_cmd.add_argument(
+        "--no-replace",
+        action="store_true",
+        help="Fail instead of stopping an existing RepoCite review server on the same port",
+    )
+    review_cmd.add_argument(
+        "--stop",
+        action="store_true",
+        help="Stop any running RepoCite review server on the configured port and exit",
     )
     review_cmd.add_argument("--open", action="store_true", help="Open review UI in browser")
     feedback_cmd = command("feedback")
@@ -353,9 +376,29 @@ def dispatch(args) -> dict:
             low_star_threshold=args.low_star_threshold,
         )
     if args.command == "review":
+        import os
+
+        if args.stop:
+            target_port = resolve_port(args.port)
+            stopped = stop_existing_server(args.host, target_port)
+            return {"port": target_port, "stopped": stopped}
+        if not args.foreground:
+            result = launch_background_review(
+                workspace,
+                host=args.host,
+                port=args.port,
+                ttl_seconds=args.ttl,
+                replace_existing=not args.no_replace,
+            )
+            if args.open:
+                webbrowser.open(result["url"])
+            return result
         ensure_review_docs(workspace)
+        resolved_port = resolve_port(args.port)
         ttl_seconds = resolve_ttl(args.ttl)
-        server = create_server(workspace, host=args.host, port=args.port)
+        if not args.no_replace and resolved_port > 0:
+            stop_existing_server(args.host, resolved_port)
+        server = create_server(workspace, host=args.host, port=resolved_port)
         actual_host, actual_port = server.server_address[:2]
         url = f"http://{actual_host}:{actual_port}/"
         ttl_note = (
@@ -372,7 +415,12 @@ def dispatch(args) -> dict:
         )
         if args.open:
             webbrowser.open(url)
-        expired = serve_with_ttl(server, ttl_seconds)
+        ready_env = os.environ.get("REPOCITE_REVIEW_READY_FILE", "").strip()
+        expired = serve_with_ttl(
+            server,
+            ttl_seconds,
+            ready_file=Path(ready_env) if ready_env else None,
+        )
         return {
             "url": url,
             "ttl_seconds": ttl_seconds,

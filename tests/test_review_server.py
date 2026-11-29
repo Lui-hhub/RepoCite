@@ -1,4 +1,6 @@
+import os
 import threading
+import time
 
 import httpx
 import pytest
@@ -10,9 +12,11 @@ from repocite.core.validators import verify_proposal
 from repocite.review.server import (
     DEFAULT_TTL_SECONDS,
     create_server,
+    launch_background_review,
     resolve_port,
     resolve_ttl,
     serve_with_ttl,
+    stop_existing_server,
 )
 from repocite.review.store import render_feedback_md
 
@@ -38,7 +42,8 @@ def test_resolve_ttl_default_env_and_override(monkeypatch):
         resolve_ttl()
 
 
-def test_serve_with_ttl_auto_shuts_down(frozen):
+def test_serve_with_ttl_auto_shuts_down(frozen, tmp_path, monkeypatch):
+    monkeypatch.setenv("REPOCITE_CONFIG_HOME", str(tmp_path / "cfg"))
     server = create_server(frozen, host="127.0.0.1", port=0)
     expired = serve_with_ttl(server, ttl_seconds=0.15)
     assert expired is True
@@ -46,7 +51,62 @@ def test_serve_with_ttl_auto_shuts_down(frozen):
     assert server.expires_at is not None
 
 
-def test_review_server_end_to_end_annotations_and_decision(frozen, proposal, tmp_path):
+def test_shutdown_endpoint_requires_token(frozen, tmp_path, monkeypatch):
+    monkeypatch.setenv("REPOCITE_CONFIG_HOME", str(tmp_path / "cfg"))
+    server = create_server(frozen, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    thread = threading.Thread(target=serve_with_ttl, args=(server, 30), daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        with httpx.Client(base_url=base_url, timeout=5) as client:
+            for _ in range(40):
+                try:
+                    if client.get("/api/state").status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    time.sleep(0.05)
+            bad = client.post("/api/shutdown", json={"token": "wrong"})
+            assert bad.status_code == 403
+            ok = client.post("/api/shutdown", json={"token": server.token})
+            assert ok.status_code == 200
+    finally:
+        thread.join(timeout=3)
+
+
+def test_background_launch_and_port_takeover(frozen, tmp_path, monkeypatch):
+    monkeypatch.setenv("REPOCITE_CONFIG_HOME", str(tmp_path / "cfg"))
+    port = None
+    try:
+        first = launch_background_review(frozen, host="127.0.0.1", port=0, ttl_seconds=60)
+        port = first["port"]
+        pid1 = first["pid"]
+        assert first["replaced_previous"] is False
+        assert first["ttl_seconds"] == 60
+        assert httpx.get(f"{first['url']}api/state", timeout=3).status_code == 200
+
+        second = launch_background_review(frozen, host="127.0.0.1", port=port, ttl_seconds=120)
+        pid2 = second["pid"]
+        assert second["replaced_previous"] is True
+        assert pid2 != pid1
+        assert httpx.get(f"{second['url']}api/state", timeout=3).status_code == 200
+
+        # Confirm the old process exited cleanly.
+        for _ in range(30):
+            try:
+                os.kill(pid1, 0)
+                time.sleep(0.05)
+            except ProcessLookupError:
+                break
+        else:
+            pytest.fail(f"Previous server process {pid1} did not exit")
+    finally:
+        if port:
+            stop_existing_server("127.0.0.1", port)
+
+
+def test_review_server_end_to_end_annotations_and_decision(frozen, proposal, tmp_path, monkeypatch):
+    monkeypatch.setenv("REPOCITE_CONFIG_HOME", str(tmp_path / "cfg"))
     from repocite.models import RunnerConfig
 
     config = RunnerConfig(kind="manual")
