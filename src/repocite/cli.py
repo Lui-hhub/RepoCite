@@ -310,7 +310,18 @@ def dispatch(args) -> dict:
         result = report(workspace)
         if args.open:
             webbrowser.open(Path(result["html"]).as_uri())
-        return {key: result[key] for key in ("conclusion", "verdict", "html", "csv", "runners")}
+        return {
+            key: result[key]
+            for key in (
+                "repository",
+                "conclusion",
+                "verdict",
+                "html",
+                "csv",
+                "runners",
+                "publications",
+            )
+        }
     raise RepoCiteError("Unknown command")
 
 

@@ -10,6 +10,7 @@ from datetime import datetime
 from repocite import db
 from repocite.core.common import RepoCiteError, new_id, now, write_json
 from repocite.core.measure import read_observation
+from repocite.core.url_matcher import repo_id_from_url
 from repocite.core.validators import frozen_queries
 from repocite.core.workspace import Workspace
 
@@ -186,7 +187,8 @@ def gaps(workspace: Workspace, runner_name: str | None = None) -> dict:
             candidates = {}
             for row in good:
                 for source in json.loads(row["sources_returned_json"] or "[]"):
-                    repo_id = source.get("repo_id")
+                    # Revalidate the URL also for older records produced before route fixes.
+                    repo_id = repo_id_from_url(source["url"])
                     if (
                         repo_id
                         and repo_id != workspace.run["repo_id"]
@@ -215,6 +217,9 @@ def gaps(workspace: Workspace, runner_name: str | None = None) -> dict:
             )
     result = {
         "run_id": workspace.run_id,
+        "repository": {
+            key: workspace.run[key] for key in ("repo_id", "repo_url", "docs_url", "base_commit")
+        },
         "gaps": sorted(output, key=lambda row: row["priority"] or 3),
         "protected_queries": protected,
         "instructions": (
@@ -391,6 +396,9 @@ def report(workspace: Workspace) -> dict:
     result = {
         "run_id": workspace.run_id,
         "generated_at": now(),
+        "repository": {
+            key: workspace.run[key] for key in ("repo_id", "repo_url", "docs_url", "base_commit")
+        },
         "verdict": verdict,
         "conclusion": VERDICTS[verdict],
         "runners": runners,
@@ -468,6 +476,32 @@ def report(workspace: Workspace) -> dict:
         + "</tr>"
         for row in csv_rows
     )
+    publication_rows = "".join(
+        "<tr>"
+        + "".join(
+            f"<td>{esc(publication.get(field) or 'unknown')}</td>"
+            for field in (
+                "change_id",
+                "published_commit",
+                "source_updated",
+                "search_version_evidence",
+            )
+        )
+        + "</tr>"
+        for publication in publications
+    )
+    publication_section = (
+        (
+            '<section class="scroll"><h2>发布与版本观测</h2><table><tr><th>Change</th><th>Commit</th>'
+            "<th>Source updated</th><th>Search version evidence</th></tr>"
+            + publication_rows
+            + "</table>"
+            "<p>版本探针为软信号：unknown 仅表示这次通路未观察到新版，不等于确认未收录。"
+            "源站已更新与搜索通路已见新版是两项独立观测。</p></section>"
+        )
+        if publications
+        else ""
+    )
     page = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RepoCite · {esc(workspace.run_id)}</title><style>
@@ -476,7 +510,10 @@ h1{{letter-spacing:-1px}}section{{background:white;border:1px solid #d8e1e8;bord
 table{{border-collapse:collapse;width:100%;font-size:14px}}td,th{{text-align:left;border-bottom:1px solid #e2e8ed;padding:10px}}
 .scroll{{overflow:auto}}pre{{white-space:pre-wrap;overflow-wrap:anywhere}}small{{color:#5a6e80}}
 </style><h1>RepoCite</h1><p>{esc(result["conclusion"])}</p>
+<p>目标：<a href="{esc(workspace.run["repo_url"])}">{esc(workspace.run["repo_id"])}</a><br>
+<small>基准 commit：{esc(workspace.run["base_commit"])}</small></p>
 <small>{esc(workspace.run_id)} · UTC {esc(result["generated_at"])}</small>{cards}
+{publication_section}
 <section class="scroll"><h2>逐查询观测</h2><table><tr><th>Runner</th><th>Phase</th><th>Intent</th><th>Query</th><th>Repeat</th><th>Baseline</th><th>Follow-up</th><th>Cited</th></tr>{details}</table></section>
 <section><h2>证据边界</h2><ul>{"".join(f"<li>{esc(item)}</li>" for item in result["limitations"])}</ul></section>
 <details><summary>按意图指标、失败率、耗时、采集时间与批次配置</summary><pre>{esc(json.dumps(result, ensure_ascii=False, indent=2))}</pre></details></html>"""

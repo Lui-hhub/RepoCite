@@ -65,3 +65,28 @@ def test_tracking_and_encoded_paths():
 )
 def test_invalid_url(url):
     assert normalize_url(url) is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "topics/source-citations",
+        "orgs/community/discussions",
+        "users/octocat/projects",
+        "marketplace/actions/checkout",
+        "settings/profile",
+        "features/copilot",
+        "collections/machine-learning",
+        "sponsors/explore",
+        "login/oauth/authorize",
+    ],
+)
+def test_github_navigation_is_not_a_repository(path):
+    url = f"https://github.com/{path}"
+    assert repo_id_from_url(url) is None
+    assert classify_url(url, "sampleco/atlas-kit").page_type != "external_repo"
+
+
+@pytest.mark.parametrize("repo_id", ["topics-tools/cli", "organization/repo", "owner/topics"])
+def test_navigation_words_do_not_reject_real_repo_boundaries(repo_id):
+    assert repo_id_from_url(f"https://github.com/{repo_id}") == repo_id

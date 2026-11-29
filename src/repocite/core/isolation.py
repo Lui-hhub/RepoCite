@@ -144,7 +144,9 @@ def execute(config: RunnerConfig, query: str, repo_root: Path) -> Execution:
         raise RepoCiteError(
             "Cannot allocate an isolated temporary directory outside the repository"
         )
-    with tempfile.TemporaryDirectory(prefix="repocite-blind-", dir=parent) as name:
+    # The harness name can itself be the target (dogfooding). Keep it out of the
+    # directory path that native agents receive as their working-directory context.
+    with tempfile.TemporaryDirectory(prefix="blind-", dir=parent) as name:
         base = Path(name)
         cwd = base / "task"
         cwd.mkdir()

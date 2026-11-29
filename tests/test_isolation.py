@@ -74,3 +74,17 @@ def test_target_path_command_rejected(workspace):
             "question",
             workspace.root,
         )
+
+
+def test_harness_name_is_not_exposed_when_measuring_itself(tmp_path, monkeypatch):
+    root = tmp_path / "RepoCite"
+    root.mkdir()
+    home = tmp_path / "clean-home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("CODEX_HOME", str(home / ".codex"))
+    code = "import os,json; print(json.dumps({'cwd':os.getcwd(),'home':os.environ['HOME']}))"
+    result = execute(RunnerConfig(command=[sys.executable, "-c", code]), "A neutral question", root)
+    assert result.status == "ok"
+    context = json.loads(result.stdout)
+    assert "repocite" not in context["cwd"].casefold()
+    assert "repocite" not in context["home"].casefold()

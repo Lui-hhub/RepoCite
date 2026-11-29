@@ -139,9 +139,12 @@ def test_complete_reports(frozen, tmp_path, before, after, expected):
     fill(frozen, post, tmp_path, hit=after)
     result = report(frozen)
     assert result["verdict"] == expected
+    assert result["repository"]["repo_id"] == "sampleco/atlas-kit"
+    assert result["repository"]["base_commit"] == frozen.run["base_commit"]
     assert result["runners"]["manual"]["baseline"]["planned"] == 5
     assert Path(result["html"]).is_file() and Path(result["csv"]).is_file()
     assert "q1" in Path(result["csv"]).read_text(encoding="utf-8-sig")
+    assert "sampleco/atlas-kit" in Path(result["html"]).read_text()
 
 
 def test_partial_unknown_and_no_post_are_insufficient(frozen, tmp_path):
@@ -329,3 +332,22 @@ def test_unpublished_metadata_does_not_enter_probe(frozen, proposal, tmp_path, m
     exported = evaluate(frozen, "manual", config, commit=sha, export=tmp_path / "version.json")
     pack = read_json(Path(exported["export"]))
     assert all("metadata wording" not in task["query_text"] for task in pack["tasks"])
+
+
+def test_two_runners_keep_independent_directions_and_counts(frozen, tmp_path):
+    config = RunnerConfig(kind="manual")
+    for runner, before, after in (("runner_a", False, True), ("runner_b", True, False)):
+        baseline = create_batch(frozen, runner, config)
+        fill(frozen, baseline, tmp_path, hit=before)
+        post = create_batch(frozen, runner, config, "post_eval")
+        fill(frozen, post, tmp_path, hit=after)
+    result = report(frozen)
+    assert result["verdict"] == "mixed"
+    assert result["runners"]["runner_a"]["verdict"] == "improved"
+    assert result["runners"]["runner_b"]["verdict"] == "regressed"
+    assert result["runners"]["runner_a"]["post_eval"]["target_cited"]["hits"] == 5
+    assert result["runners"]["runner_b"]["post_eval"]["target_cited"]["hits"] == 0
+    with Path(result["csv"]).open(encoding="utf-8-sig", newline="") as source:
+        rows = list(csv.DictReader(source))
+    assert len(rows) == 10
+    assert {row["runner_name"] for row in rows} == {"runner_a", "runner_b"}

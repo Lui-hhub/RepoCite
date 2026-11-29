@@ -6,6 +6,39 @@ from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
 TRACKING = {"ref", "ref_src", "source", "fbclid", "gclid", "mc_cid", "mc_eid"}
 REPO_PATTERN = re.compile(r"^[\w.-]+/[\w.-]+$", re.ASCII)
+GITHUB_NAVIGATION = {
+    "about",
+    "apps",
+    "collections",
+    "contact",
+    "customer-stories",
+    "enterprise",
+    "events",
+    "explore",
+    "features",
+    "issues",
+    "login",
+    "marketplace",
+    "new",
+    "notifications",
+    "orgs",
+    "pricing",
+    "pulls",
+    "readme",
+    "repositories",
+    "resources",
+    "search",
+    "security",
+    "sessions",
+    "settings",
+    "signup",
+    "site",
+    "solutions",
+    "sponsors",
+    "stars",
+    "topics",
+    "users",
+}
 
 
 def normalize_url(url: str) -> str | None:
@@ -42,6 +75,8 @@ def repo_id_from_url(url: str) -> str | None:
         return None
     parts = parsed.path.strip("/").split("/")
     if len(parts) < 2:
+        return None
+    if parts[0].lower() in GITHUB_NAVIGATION:
         return None
     repo_id = "/".join(parts[:2]).lower().removesuffix(".git")
     return repo_id if REPO_PATTERN.fullmatch(repo_id) else None
