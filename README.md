@@ -1,5 +1,13 @@
 # RepoCite
 
+RepoCite is a local CLI and agent skill for blind-testing whether coding agents
+discover and cite a GitHub repository. It reuses your existing local agent
+authentication, with no separate Search API key.
+
+It freezes natural queries, runs each question in a fresh process outside the
+target checkout, and produces before/after reports. README rewrite proposals
+must pass local quote checks and Git snapshot checks before a diff is generated.
+
 面向自带 Coding Agent 的开源仓库检索曝光与 AI 引用优化工作区。Agent 负责读源码、
 研究表达与起草改写；本地 CLI 负责事实引文核验、冻结查询、隔离测量、URL 判分、补丁校验
 及可复查的前后报告。无需额外 Search API Key，无模型或 ML 依赖。
