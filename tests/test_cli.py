@@ -79,3 +79,55 @@ def test_bad_query_is_blocked_without_traceback(workspace, capsys):
     assert main([*args, "queries", "freeze", "--run", workspace.run_id, "--yes"]) == 2
     output = capsys.readouterr()
     assert "leaks" in output.err and "Traceback" not in output.err
+
+
+def test_skill_install_link(tmp_path, capsys):
+    target = tmp_path / "linked_skill"
+    assert main(["skill", "install", "--target", str(target), "--link"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    installed = target / "SKILL.md"
+    assert out["linked"] is True
+    assert installed.is_symlink()
+    assert "Never simulate a blind test" in installed.read_text()
+    # Re-running --link when already pointing to the same source succeeds idempotently.
+    assert main(["skill", "install", "--target", str(target), "--link"]) == 0
+    capsys.readouterr()
+
+
+def test_uninstall_cleans_skill_config_and_servers(frozen, tmp_path, monkeypatch, capsys):
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "runners.toml").write_text("[runners.custom]\nkind='manual'\n")
+    monkeypatch.setenv("REPOCITE_CONFIG_HOME", str(cfg))
+
+    skill_dir = tmp_path / "skill_dir"
+    assert main(["skill", "install", "--target", str(skill_dir), "--link"]) == 0
+    capsys.readouterr()
+
+    from repocite.review.server import launch_background_review
+
+    launched = launch_background_review(frozen, host="127.0.0.1", port=0, ttl_seconds=60)
+    port = launched["port"]
+
+    assert (
+        main(
+            [
+                "uninstall",
+                "--keep-config",
+                "--keep-tool",
+                "--skill-target",
+                str(skill_dir),
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert port in out["stopped_review_ports"]
+    assert not skill_dir.exists()
+    assert (cfg / "runners.toml").is_file()
+    assert not (cfg / "review_servers").exists()
+    assert "rm -rf /path/to/target-repo/.repocite" in out["manual_cleanup_note"]
+
+    assert main(["uninstall", "--keep-tool", "--skill-target", str(skill_dir)]) == 0
+    capsys.readouterr()
+    assert not cfg.exists()

@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sqlite3
+import subprocess
 import sys
 import webbrowser
 from importlib.resources import files
@@ -43,6 +46,7 @@ from repocite.review.server import (
     launch_background_review,
     resolve_port,
     resolve_ttl,
+    review_state_dir,
     serve_with_ttl,
     stop_existing_server,
 )
@@ -190,7 +194,24 @@ def parser() -> argparse.ArgumentParser:
     destination = skill.add_mutually_exclusive_group()
     destination.add_argument("--target", type=Path)
     destination.add_argument("--global", dest="global_install", action="store_true")
+    skill.add_argument("--link", action="store_true", help="Symlink SKILL.md to the local source")
     skill.add_argument("--force", action="store_true")
+    uninstall = command("uninstall", run=False)
+    uninstall.add_argument(
+        "--keep-config",
+        action="store_true",
+        help="Keep runners.toml while removing review server runtime state",
+    )
+    uninstall.add_argument(
+        "--keep-tool",
+        action="store_true",
+        help="Skip running 'uv tool uninstall repocite'",
+    )
+    uninstall.add_argument(
+        "--skill-target",
+        type=Path,
+        help="Skill directory to remove (default: ~/.agents/skills/repocite)",
+    )
     schemas = command("schemas", run=False)
     schemas.add_argument("--output", type=Path, default=Path("schemas"))
     return cli
@@ -263,17 +284,88 @@ def dispatch(args) -> dict:
         target = args.target or (
             (Path.home() if args.global_install else args.workspace) / ".agents/skills/repocite"
         )
-        source = files("repocite").joinpath("skill/SKILL.md").read_text(encoding="utf-8")
         destination = target.resolve() / "SKILL.md"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if args.link:
+            skill_src = Path(__file__).resolve().parent / "skill" / "SKILL.md"
+            if not skill_src.is_file():
+                raise RepoCiteError(f"Source SKILL.md not found: {skill_src}")
+            already_linked = destination.is_symlink() and destination.resolve() == skill_src
+            if (destination.exists() or destination.is_symlink()) and not already_linked:
+                if not args.force:
+                    raise RepoCiteError(
+                        "Existing skill exists and is not linked here; use --force to replace it"
+                    )
+                destination.unlink()
+            if not already_linked:
+                destination.symlink_to(skill_src)
+            return {"installed": str(destination), "linked": True, "source": str(skill_src)}
+        source = files("repocite").joinpath("skill/SKILL.md").read_text(encoding="utf-8")
         if (
-            destination.exists()
-            and destination.read_text(encoding="utf-8") != source
+            (destination.exists() or destination.is_symlink())
+            and (destination.is_symlink() or destination.read_text(encoding="utf-8") != source)
             and not args.force
         ):
             raise RepoCiteError("Existing skill has local changes; use --force to replace it")
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.is_symlink():
+            destination.unlink()
         destination.write_text(source, encoding="utf-8")
-        return {"installed": str(destination)}
+        return {"installed": str(destination), "linked": False}
+    if args.command == "uninstall":
+        state_dir = review_state_dir()
+        stopped_ports: list[int] = []
+        for entry in sorted(state_dir.glob("port_*.json")):
+            try:
+                port = int(entry.stem.removeprefix("port_"))
+            except ValueError:
+                continue
+            if stop_existing_server(DEFAULT_HOST, port):
+                stopped_ports.append(port)
+
+        skill_dir = (args.skill_target or (Path.home() / ".agents/skills/repocite")).resolve()
+        removed_skill = False
+        if skill_dir.is_symlink():
+            skill_dir.unlink()
+            removed_skill = True
+        elif skill_dir.exists():
+            shutil.rmtree(skill_dir)
+            removed_skill = True
+
+        config_dir = Path(os.environ.get("REPOCITE_CONFIG_HOME", Path.home() / ".repocite"))
+        removed_config = False
+        if args.keep_config:
+            if state_dir.exists():
+                shutil.rmtree(state_dir)
+        elif config_dir.exists():
+            shutil.rmtree(config_dir)
+            removed_config = True
+
+        tool_uninstalled = False
+        if not args.keep_tool:
+            uv_bin = shutil.which("uv") or str(Path.home() / ".local/bin/uv")
+            if Path(uv_bin).is_file():
+                proc = subprocess.run(
+                    [uv_bin, "tool", "uninstall", "repocite"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                tool_uninstalled = proc.returncode == 0
+
+        note = (
+            "Optional manual cleanup: target repository ledgers (<target-repo>/.repocite/) "
+            "are not tracked globally and must be removed manually if desired "
+            "(rm -rf /path/to/target-repo/.repocite)."
+        )
+        print(note, file=sys.stderr)
+        return {
+            "stopped_review_ports": stopped_ports,
+            "removed_skill": str(skill_dir) if removed_skill else None,
+            "removed_config": str(config_dir) if removed_config else None,
+            "kept_config": bool(args.keep_config),
+            "tool_uninstalled": tool_uninstalled,
+            "manual_cleanup_note": note,
+        }
     if args.command == "schemas":
         for name, model in {
             "facts": Facts,
@@ -376,8 +468,6 @@ def dispatch(args) -> dict:
             low_star_threshold=args.low_star_threshold,
         )
     if args.command == "review":
-        import os
-
         if args.stop:
             target_port = resolve_port(args.port)
             stopped = stop_existing_server(args.host, target_port)

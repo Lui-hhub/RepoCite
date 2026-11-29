@@ -8,17 +8,35 @@ RepoCite is an **agent-native workspace** for blind-testing whether coding agent
 
 ---
 
-## 1. 一次性准备（只需做一次）
+## 1. 安装、更新与卸载（极简命令）
 
-1. **安装工具（推荐可编辑模式）与全局技能**（在 RepoCite 仓库目录执行）：
+> **RepoCite 本身不需要 `git clone` 到本地即可使用**；仅当你要测量/优化某个目标仓库时，那个**目标仓库**需要在本地有 Git 克隆。
+
+1. **普通使用者（免 `git clone`，直接安装/更新）**：
    ```bash
-   uv sync --dev
-   uv tool install -e .
+   # 安装
+   uv tool install git+https://github.com/Lui-hhub/RepoCite
    repocite skill install --global
+
+   # 更新
+   uv tool upgrade repocite && repocite skill install --global --force
    ```
-   > 使用 `-e` 可编辑安装后，后续更新 RepoCite 源码会实时生效；装入 `--global`（`~/.agents/skills/repocite/SKILL.md`）后，你在电脑上任意目标仓库打开 Coding Agent 都能直接触发这套工作流。
-2. **确认本地 Agent 登录态可用**：确保至少有一个本地 Coding Agent（如 `codex`、`claude` 或 `gemini`）已登录且可联网搜索，无需额外 Search API Key。
-3. **目标仓库准备**：确保待优化的仓库是已提交且工作区干净的公开 GitHub 仓库，并将 `.repocite/` 加入其 `.gitignore`（本地目录会保存原始响应与台账）。
+2. **本地开发模式（已 `git clone` 本仓库源码时）**：
+   ```bash
+   ./install.sh
+   ```
+   - 脚本会自动完成**可编辑安装（`-e`）**并将全局技能 `~/.agents/skills/repocite/SKILL.md` **软链**到本仓库源码。
+   - 平时修改代码、`SKILL.md` 或 `git pull` 拉取更新，**均实时生效，无需重跑**；仅当 `pyproject.toml` 依赖变化时重跑一次 `./install.sh`。
+3. **彻底卸载（一条命令）**：
+   ```bash
+   repocite uninstall
+   ```
+   会自动停止后台审阅台、清理全局 Skill（`~/.agents/skills/repocite`）、清理全局配置（`~/.repocite`，可加 `--keep-config` 保留自定义 `runners.toml`）并卸载全局 CLI 工具。
+   > **可选手动清理**：由于 RepoCite 不集中记录你测过哪些目标仓库，各目标仓库本地生成的实验台账不会自动删除（不影响仓库源码），如需清理请按需手动执行：
+   > ```bash
+   > rm -rf /path/to/target-repo/.repocite
+   > ```
+4. **确认本地 Agent 与目标仓库**：确保至少有一个本地 Coding Agent（如 `codex`、`claude` 或 `gemini`）已登录且可联网搜索（无需额外 Search API Key）；被测量的目标仓库需已有初始 commit 且工作区干净，并将 `.repocite/` 加入其 `.gitignore`。
 
 ---
 
