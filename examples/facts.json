@@ -1,0 +1,20 @@
+{
+  "facts": [
+    {
+      "fact_id": "fact_1",
+      "category": "runtime",
+      "statement": "Requires Python 3.10 or newer.",
+      "status": "known",
+      "file": "README.md",
+      "quote": "Python 3.10+"
+    },
+    {
+      "fact_id": "fact_unknown",
+      "category": "limitations",
+      "statement": "Offline web search support has not been confirmed.",
+      "status": "unknown",
+      "file": null,
+      "quote": null
+    }
+  ]
+}

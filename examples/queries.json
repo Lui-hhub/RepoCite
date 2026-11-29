@@ -1,0 +1,18 @@
+{
+  "queries": [
+    {
+      "query_id": "q_1",
+      "intent_id": "intent_1",
+      "intent_label": "Local visibility measurement",
+      "query_text": "How can I measure whether coding assistants cite my open-source library?",
+      "is_representative": true
+    },
+    {
+      "query_id": "q_2",
+      "intent_id": "intent_1",
+      "intent_label": "Local visibility measurement",
+      "query_text": "Which local tools can compare AI source citations before and after a README update?",
+      "is_representative": false
+    }
+  ]
+}

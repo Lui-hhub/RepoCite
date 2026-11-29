@@ -1,0 +1,17 @@
+{
+  "batch_id": "REPLACE_WITH_EXPORTED_BATCH_ID",
+  "results": [
+    {
+      "call_id": "REPLACE_WITH_EXPORTED_CALL_ID",
+      "query_text": "REPLACE_WITH_EXACT_EXPORTED_QUERY",
+      "result": {
+        "answer": "REPLACE_WITH_VERBATIM_REAL_ANSWER",
+        "searched": null,
+        "sources": [],
+        "sources_complete": true
+      },
+      "raw_output": "REPLACE_WITH_VERBATIM_REAL_ANSWER",
+      "duration_ms": 0
+    }
+  ]
+}

@@ -1,0 +1,67 @@
+import pytest
+
+from repocite.core.url_matcher import classify_url, normalize_url, repo_id_from_url
+
+
+@pytest.mark.parametrize(
+    ("url", "kind"),
+    [
+        ("https://GitHub.com/SampleCo/Atlas-Kit?utm_source=x#readme", "repo_home"),
+        ("https://github.com/sampleco/atlas-kit.git", "repo_home"),
+        ("https://github.com/sampleco/atlas-kit/blob/main/README.md", "repo_home"),
+        ("https://raw.githubusercontent.com/sampleco/atlas-kit/main/README.md", "repo_home"),
+        ("https://github.com/sampleco/atlas-kit/issues/1", "repo_related"),
+        ("https://github.com/sampleco/atlas-kit/pull/2", "repo_related"),
+        ("https://github.com/sampleco/atlas-kit/wiki", "repo_related"),
+        ("https://github.com/sampleco/atlas-kit/discussions/4", "repo_related"),
+        ("https://github.com/sampleco/atlas-kit/blob/main/docs/README.md", "repo_related"),
+        ("https://github.com/other/atlas-kit", "external_repo"),
+        ("https://github.com/sampleco/atlas-kit-extra", "external_repo"),
+        ("https://github.com.evil.test/sampleco/atlas-kit", "third_party_mention"),
+        ("https://example.com/posts/atlas-kit", "third_party_mention"),
+        ("https://docs.example.com/guide/intro?ref=home", "official_docs"),
+        ("https://docs.example.com/guidebook", "third_party_mention"),
+        ("https://docs.example.com.evil.test/guide", "third_party_mention"),
+    ],
+)
+def test_classification(url, kind):
+    assert (
+        classify_url(url, "sampleco/atlas-kit", "https://docs.example.com/guide").page_type == kind
+    )
+
+
+def test_docs_can_declare_repo_docs():
+    assert (
+        classify_url(
+            "https://github.com/sampleco/atlas-kit/tree/main/docs/a",
+            "sampleco/atlas-kit",
+            "https://github.com/sampleco/atlas-kit/tree/main/docs",
+        ).page_type
+        == "official_docs"
+    )
+
+
+def test_tracking_and_encoded_paths():
+    assert (
+        normalize_url("http://WWW.Example.com/a/?utm_medium=x&ref=z&v=2#top")
+        == "https://example.com/a?v=2"
+    )
+    assert repo_id_from_url("https://github.com/OWNER/REPO.GIT/") == "owner/repo"
+    assert (
+        classify_url("https://github.com/sampleco%2Fatlas-kit", "sampleco/atlas-kit").page_type
+        == "repo_home"
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///tmp/x",
+        "javascript:alert(1)",
+        "https://user:pw@github.com/a/b",
+        "https://x:bad/a",
+        "https://x/a/../b",
+    ],
+)
+def test_invalid_url(url):
+    assert normalize_url(url) is None

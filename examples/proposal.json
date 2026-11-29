@@ -1,0 +1,26 @@
+{
+  "change_id": "change_1",
+  "base_commit": "REPLACE_WITH_SNAPSHOT_COMMIT",
+  "hypothesis": "有本地事实支撑、针对明确需求提出的待验证改写假设：在首段明确运行条件。",
+  "status": "proposed",
+  "doc_edits": [
+    {
+      "file": "README.md",
+      "old_text": "REPLACE_WITH_EXACT_UNIQUE_PASSAGE",
+      "new_text": "REPLACE_WITH_FACT_SUPPORTED_PASSAGE",
+      "intent_ids": ["intent_1"],
+      "query_ids": ["q_1"],
+      "fact_ids": ["fact_1"],
+      "reference_repos": [],
+      "reason": "Explain the local full-text check and the concrete expression gap here."
+    }
+  ],
+  "metadata_suggestions": [
+    {
+      "field": "topics",
+      "value": ["python"],
+      "fact_ids": ["fact_1"],
+      "reason": "The verified runtime fact supports this ecosystem label."
+    }
+  ]
+}
