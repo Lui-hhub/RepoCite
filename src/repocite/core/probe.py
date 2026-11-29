@@ -10,6 +10,7 @@ import httpx
 
 from repocite import db
 from repocite.core.common import RepoCiteError, digest, now, read_json
+from repocite.core.github import public_github_client
 from repocite.core.measure import (
     batch_row,
     create_batch,
@@ -86,7 +87,7 @@ def source_updated(
                 f"Published commit does not contain the verified replacement: {name}"
             )
     own_client = client is None
-    client = client or httpx.Client(timeout=20, follow_redirects=True)
+    client = client or public_github_client()
     detail = {"source_updated": "unknown", "commit": commit, "files": {}, "metadata": {}}
     repo_id = workspace.run["repo_id"]
     try:
@@ -132,6 +133,10 @@ def source_updated(
         detail["source_updated"] = "true" if checks and all(checks) else "false"
         if not checks:
             detail["reason"] = "metadata_only_proposal_requires_--metadata-updated"
+    except httpx.HTTPStatusError as exc:
+        detail["reason"] = (
+            f"Source endpoint returned HTTP {exc.response.status_code}: {exc.request.url}"
+        )
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         detail["reason"] = f"Cannot verify source: {type(exc).__name__}"
     finally:
