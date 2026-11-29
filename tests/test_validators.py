@@ -218,3 +218,56 @@ def test_no_actionable(frozen):
             )["status"]
             == "no_actionable_gap"
         )
+
+
+def test_proposal_create_doc_and_cross_link_git_apply(frozen, proposal):
+    proposal["doc_edits"][0]["new_text"] = (
+        "Process CSV files locally using Python 3.10+.\n\nSee [中文说明](README.zh-CN.md#快速开始).\n"
+    )
+    proposal["doc_edits"].append(
+        {
+            "action": "create",
+            "file": "README.zh-CN.md",
+            "old_text": "",
+            "new_text": "# Atlas Kit\n\n## 快速开始\n\n使用 Python 3.10+ 处理 CSV，返回 [English](README.md)。\n",
+            "intent_ids": ["i1"],
+            "query_ids": ["q1"],
+            "fact_ids": ["f1"],
+            "reference_repos": [],
+            "reason": "Split Chinese documentation into a dedicated README.zh-CN.md",
+        }
+    )
+    verified = verify_proposal(frozen, save_proposal(frozen, proposal))
+    subprocess.run(["git", "apply", "--check", verified["diff"]], cwd=frozen.root, check=True)
+    subprocess.run(["git", "apply", verified["diff"]], cwd=frozen.root, check=True)
+    assert (frozen.root / "README.zh-CN.md").is_file()
+    assert "README.zh-CN.md#快速开始" in (frozen.root / "README.md").read_text(encoding="utf-8")
+    assert "快速开始" in (frozen.root / "README.zh-CN.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("file_name", "new_text", "message"),
+    [
+        ("README.md", "# Duplicate", "already exists"),
+        ("malicious.py", "print(1)\n", "documentation files"),
+        (".github/workflows/ci.yml", "name: ci\n", "not allowed"),
+        ("../escape.md", "# Escape\n", "not allowed"),
+        ("README.zh-CN.md", "Broken [link](missing.md)\n", "broken relative link"),
+    ],
+)
+def test_proposal_create_rejections(frozen, proposal, file_name, new_text, message):
+    proposal["doc_edits"] = [
+        {
+            "action": "create",
+            "file": file_name,
+            "old_text": "",
+            "new_text": new_text,
+            "intent_ids": ["i1"],
+            "query_ids": ["q1"],
+            "fact_ids": ["f1"],
+            "reference_repos": [],
+            "reason": "Attempt create",
+        }
+    ]
+    with pytest.raises(RepoCiteError, match=message):
+        verify_proposal(frozen, save_proposal(frozen, proposal))

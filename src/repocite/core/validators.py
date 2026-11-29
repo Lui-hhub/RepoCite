@@ -119,6 +119,36 @@ def validate_markdown(root: Path, name: str, old: str, new: str) -> None:
     validate_documents(root, {name: old}, {name: new})
 
 
+ALLOWED_NEW_DOC_SUFFIXES = {".md", ".markdown", ".mdown", ".rst", ".txt"}
+
+
+def _safe_new_doc_path(root: Path, relative: str) -> Path:
+    if any(c in relative for c in "\n\r\t\x00"):
+        raise RepoCiteError("File names containing control characters are unsupported")
+    path = Path(relative)
+    if path.is_absolute() or any(p in {"..", ".git", ".repocite", ".github"} for p in path.parts):
+        raise RepoCiteError(f"New document path is not allowed: {relative}")
+    if path.suffix.lower() not in ALLOWED_NEW_DOC_SUFFIXES:
+        raise RepoCiteError(
+            f"Only documentation files ({', '.join(sorted(ALLOWED_NEW_DOC_SUFFIXES))}) "
+            f"can be created: {relative}"
+        )
+    root_resolved = root.resolve()
+    resolved = (root_resolved / path).resolve()
+    if not resolved.is_relative_to(root_resolved):
+        raise RepoCiteError(f"New document escapes repository: {relative}")
+    if resolved.exists() or resolved.is_symlink():
+        raise RepoCiteError(
+            f"File already exists ({relative}); declare it in --files at init and use action='edit'"
+        )
+    cur = root_resolved
+    for part in path.parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink() and not cur.resolve().is_relative_to(root_resolved):
+            raise RepoCiteError(f"Symlink parent escapes repository: {relative}")
+    return resolved
+
+
 def make_diff(name: str, old: str, new: str) -> str:
     lines = difflib.unified_diff(
         old.splitlines(keepends=True),
@@ -128,6 +158,22 @@ def make_diff(name: str, old: str, new: str) -> str:
     )
     return "".join(
         line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in lines
+    )
+
+
+def make_create_diff(name: str, new: str) -> str:
+    raw_lines = new.splitlines(keepends=True)
+    body = "".join(
+        "+" + (line if line.endswith("\n") else line + "\n\\ No newline at end of file\n")
+        for line in raw_lines
+    )
+    return (
+        f"diff --git a/{name} b/{name}\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        f"+++ b/{name}\n"
+        f"@@ -0,0 +1,{len(raw_lines)} @@\n"
+        f"{body}"
     )
 
 
@@ -148,22 +194,32 @@ def verify_proposal(workspace: Workspace, path: Path) -> dict:
     queries = frozen_queries(workspace)
     query_map = {q["query_id"]: q["intent_id"] for q in queries}
     intent_ids = set(query_map.values())
-    grouped = defaultdict(list)
+    allowed_files = set(json.loads(workspace.run["allowed_files_json"]))
+    grouped_edits = defaultdict(list)
+    creates = {}
     for item in [*proposal.doc_edits, *proposal.metadata_suggestions]:
         if not set(item.fact_ids).issubset(known):
             raise RepoCiteError("All fact_ids must reference verified, known facts")
     for edit in proposal.doc_edits:
-        if edit.file not in json.loads(workspace.run["allowed_files_json"]):
-            raise RepoCiteError(f"File is outside the edit allowlist: {edit.file}")
         if not set(edit.intent_ids).issubset(intent_ids) or not set(edit.query_ids).issubset(
             query_map
         ):
             raise RepoCiteError("Unknown intent_ids or query_ids")
         if any(query_map[q] not in edit.intent_ids for q in edit.query_ids):
             raise RepoCiteError("query_ids do not belong to the specified intent_ids")
+        if edit.action == "create":
+            _safe_new_doc_path(workspace.root, edit.file)
+            if edit.file in creates or edit.file in grouped_edits:
+                raise RepoCiteError(f"{edit.file}: cannot combine or repeat create actions")
+            creates[edit.file] = edit
+            continue
+        if edit.file not in allowed_files:
+            raise RepoCiteError(f"File is outside the edit allowlist: {edit.file}")
+        if edit.file in creates:
+            raise RepoCiteError(f"{edit.file}: cannot combine edit and create on the same file")
         if edit.old_text == edit.new_text:
             raise RepoCiteError("Replacement must change the document")
-        grouped[edit.file].append(edit)
+        grouped_edits[edit.file].append(edit)
     diff = ""
     expected = {}
     originals = {
@@ -171,7 +227,7 @@ def verify_proposal(workspace: Workspace, path: Path) -> dict:
         for name in json.loads(workspace.run["allowed_files_json"])
     }
     replacements = {}
-    for name, edits in grouped.items():
+    for name, edits in grouped_edits.items():
         old = originals[name]
         spans = []
         for edit in edits:
@@ -193,6 +249,13 @@ def verify_proposal(workspace: Workspace, path: Path) -> dict:
             raise RepoCiteError(f"{name}: unclosed Markdown code fence or NUL character")
         replacements[name] = new
         diff += make_diff(name, old, new)
+        expected[name] = digest(new)
+    for name, edit in creates.items():
+        new = edit.new_text
+        if "\x00" in new or not markdown_fences(new):
+            raise RepoCiteError(f"{name}: unclosed Markdown code fence or NUL character")
+        replacements[name] = new
+        diff += make_create_diff(name, new)
         expected[name] = digest(new)
     validate_documents(workspace.root, originals, replacements)
     if diff:

@@ -149,7 +149,8 @@ def source_updated(
 def phrases(proposal: Proposal, *, include_metadata: bool = True) -> tuple[list[str], list[str]]:
     added = []
     removed = []
-    for edit in proposal.doc_edits:
+    ordered = sorted(proposal.doc_edits, key=lambda e: 0 if e.action == "edit" else 1)
+    for edit in ordered:
         for line in difflib.ndiff(edit.old_text.splitlines(), edit.new_text.splitlines()):
             if line.startswith(("+ ", "- ")):
                 text = re.sub(r"^[#>*\s-]+", "", line[2:]).strip()

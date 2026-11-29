@@ -118,7 +118,7 @@ def render_proposal_review_md(
     lines.extend(["## 2. 文档修改明细与理由", ""])
     if proposal.doc_edits:
         for idx, edit in enumerate(proposal.doc_edits, start=1):
-            lines.append(f"### Edit #{idx} · `{edit.file}`")
+            lines.append(f"### Edit #{idx} · `{edit.file}` (`{edit.action}`)")
             lines.append("")
             lines.append(f"- **缺口类型 (`gap_type`)**: `{edit.gap_type or '未声明'}`")
             lines.append(f"- **目标意图**: `{', '.join(edit.intent_ids)}`")

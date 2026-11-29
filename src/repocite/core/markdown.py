@@ -156,7 +156,7 @@ def validate_documents(root: Path, originals: dict[str, str], replacements: dict
         target = (
             ((root / name).parent / unquote(parsed.path)).resolve() if parsed.path else root / name
         )
-        if not target.is_relative_to(root) or not target.exists():
+        if not target.is_relative_to(root) or (not target.exists() and target not in documents):
             return False
         if not parsed.fragment or target.suffix.lower() not in MARKDOWN_SUFFIXES:
             return True
@@ -168,12 +168,13 @@ def validate_documents(root: Path, originals: dict[str, str], replacements: dict
                 return False
         return unquote(parsed.fragment) in anchors(content)
 
-    for name, original in originals.items():
+    for name in dict.fromkeys([*originals.keys(), *replacements.keys()]):
         if Path(name).suffix.lower() not in MARKDOWN_SUFFIXES:
             continue
+        original = originals.get(name, "")
         new = replacements.get(name, original)
-        old_links = links(original)
-        old_references = set(references(original))
+        old_links = links(original) if name in originals else set()
+        old_references = set(references(original)) if name in originals else set()
         for link in links(new, old_references):
             if valid(name, link, new_docs):
                 continue

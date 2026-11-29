@@ -45,8 +45,9 @@ class Queries(Contract):
 
 
 class DocEdit(Contract):
+    action: Literal["edit", "create"] = "edit"
     file: str
-    old_text: str = Field(min_length=1)
+    old_text: str = ""
     new_text: str
     intent_ids: list[str] = Field(min_length=1)
     query_ids: list[str] = Field(min_length=1)
@@ -56,6 +57,17 @@ class DocEdit(Contract):
     gap_type: Literal["recall_gap", "citation_gap", "both"] | None = None
     missing_terms: list[str] = Field(default_factory=list)
     alternatives_rejected: str | None = None
+
+    @model_validator(mode="after")
+    def valid_action(self) -> DocEdit:
+        if self.action == "edit" and not self.old_text:
+            raise ValueError("action='edit' requires nonempty old_text")
+        if self.action == "create":
+            if self.old_text:
+                raise ValueError("action='create' requires empty old_text")
+            if not self.new_text.strip():
+                raise ValueError("action='create' requires nonempty new_text")
+        return self
 
 
 class MetadataSuggestion(Contract):

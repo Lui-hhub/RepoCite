@@ -161,12 +161,21 @@ Inspect `.repocite/ID/gaps.json` and `.repocite/ID/gaps_review.md`:
 
 Draft `.repocite/ID/proposals/CHANGE.json` (`change_id`, `base_commit`, `hypothesis`,
 `status`, `doc_edits`, `metadata_suggestions`):
+- Match the edit scope to the severity of the gap rather than forcing tiny cosmetic
+  tweaks. When recall gaps are widespread, language sections are mixed, or structure
+  is much weaker than low-star peers, propose a **full structural rewrite** of the
+  primary `README.md` (and use `"action": "create"` to split localized docs like
+  `README.zh-CN.md` with cross-links when helpful), adding fact-supported sections
+  (e.g. What it does, Quick start, Comparison, Install) without inventing unsupported
+  capabilities.
 - When `recall_gap` exists and GitHub `description`/`topics` are empty, address recall
   terms and metadata suggestions explicitly rather than only appending installation steps.
-- Each `doc_edit` requires `file`, exact unique `old_text`, `new_text`, `intent_ids`,
-  `query_ids`, verified known `fact_ids`, `reference_repos`, `reason`, and should
-  declare `gap_type` (`recall_gap|citation_gap|both`), `missing_terms`, and
-  `alternatives_rejected`.
+- Each `doc_edit` supports `"action": "edit"` (default, requires exact unique
+  `old_text`) or `"action": "create"` (requires `old_text: ""`, new doc file path such
+  as `README.zh-CN.md`, and nonempty `new_text`). Every edit requires `file`,
+  `new_text`, `intent_ids`, `query_ids`, verified known `fact_ids`, `reference_repos`,
+  `reason`, and should declare `gap_type` (`recall_gap|citation_gap|both`),
+  `missing_terms`, and `alternatives_rejected`.
 - Each `metadata_suggestion` requires `field` (`description|topics`), `value`,
   `fact_ids`, and `reason`.
 - If evidence is insufficient, record `status: no_actionable_gap` with empty edits and
