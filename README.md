@@ -12,6 +12,22 @@ must pass local quote checks and Git snapshot checks before a diff is generated.
 研究表达与起草改写；本地 CLI 负责事实引文核验、冻结查询、隔离测量、URL 判分、补丁校验
 及可复查的前后报告。无需额外 Search API Key，无模型或 ML 依赖。
 
+## Quick start
+
+From this RepoCite checkout, install the CLI, then switch to a committed, clean
+checkout of the repository being measured. Replace OWNER/REPO and the target path:
+
+```bash
+uv tool install .
+cd /path/to/target-repository
+repocite skill install
+repocite doctor --runner codex
+repocite init --repo https://github.com/OWNER/REPO --local . --files README.md
+```
+
+Use the installed skill to draft the run's `facts.json` and natural queries.
+Verify the facts and review/freeze the queries before starting a blind baseline.
+
 ## 安装与检查
 
 Python 3.10+（推荐 3.11）。使用 [uv](https://docs.astral.sh/uv/) 管理环境：
