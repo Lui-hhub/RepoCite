@@ -116,6 +116,78 @@ def _searched(payload) -> bool | None:
     return observed
 
 
+def _dedupe_queries(items: list[str]) -> list[str]:
+    result = []
+    seen = set()
+    for item in items:
+        cleaned = " ".join(str(item).split()).strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        result.append(cleaned)
+    return result
+
+
+def _search_queries_from_payload(payload) -> list[str]:
+    collected: list[str] = []
+    for node in _walk(payload):
+        for key in ("webSearchQueries", "web_search_queries", "search_queries"):
+            value = node.get(key)
+            if isinstance(value, list):
+                collected.extend(q for q in value if isinstance(q, str))
+        kind = str(node.get("type", "")).lower()
+        tool = str(node.get("name", node.get("tool_name", ""))).lower()
+        if kind in SEARCH_TOOLS or tool in SEARCH_TOOLS:
+            action = node.get("action")
+            if isinstance(action, dict):
+                if action.get("type") in {"find_in_page", "open_page"}:
+                    continue
+                if isinstance(action.get("queries"), list) and action["queries"]:
+                    collected.extend(q for q in action["queries"] if isinstance(q, str))
+                    continue
+                if isinstance(action.get("query"), str) and action["query"].strip():
+                    collected.append(action["query"])
+                    continue
+            for container in (node, node.get("input"), node.get("args"), node.get("arguments")):
+                if not isinstance(container, dict):
+                    continue
+                if isinstance(container.get("queries"), list):
+                    collected.extend(q for q in container["queries"] if isinstance(q, str))
+                if isinstance(container.get("query"), str):
+                    collected.append(container["query"])
+    return _dedupe_queries(collected)
+
+
+def extract_search_queries(output: str, parser: str) -> list[str]:
+    """Extract search queries issued by the agent from raw runner stdout."""
+    if not output.strip() or parser == "auto_markdown":
+        return []
+    if parser == "codex_jsonl":
+        events = []
+        for line in output.splitlines():
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(ev, dict):
+                events.append(ev)
+        return _search_queries_from_payload(events)
+    try:
+        payload = json.loads(output)
+    except ValueError:
+        return []
+    if not isinstance(payload, dict):
+        return []
+    if parser == "strict_json":
+        value = payload.get("search_queries")
+        return (
+            _dedupe_queries([q for q in value if isinstance(q, str)])
+            if isinstance(value, list)
+            else []
+        )
+    return _search_queries_from_payload(payload)
+
+
 def parse_output(output: str, parser: str) -> RunnerResult:
     if not output.strip():
         raise RepoCiteError("Runner returned empty output")
@@ -158,6 +230,7 @@ def parse_output(output: str, parser: str) -> RunnerResult:
             answer=answer,
             searched=_searched(events),
             sources=_sources(returned + _answer_sources(answer)),
+            search_queries=_search_queries_from_payload(events),
         )
     try:
         payload = json.loads(output)
@@ -182,7 +255,10 @@ def parse_output(output: str, parser: str) -> RunnerResult:
     for key in ("sources", "citations", "groundingMetadata", "grounding_metadata"):
         urls.extend(_source_records(payload.get(key, [])))
     return RunnerResult(
-        answer=answer, searched=_searched(payload), sources=_sources(urls + _answer_sources(answer))
+        answer=answer,
+        searched=_searched(payload),
+        sources=_sources(urls + _answer_sources(answer)),
+        search_queries=_search_queries_from_payload(payload),
     )
 
 

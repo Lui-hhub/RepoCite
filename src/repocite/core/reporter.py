@@ -9,8 +9,8 @@ from datetime import datetime
 
 from repocite import db
 from repocite.core.common import RepoCiteError, new_id, now, write_json
+from repocite.core.gaps import analyze_gaps
 from repocite.core.measure import read_observation
-from repocite.core.url_matcher import repo_id_from_url
 from repocite.core.validators import frozen_queries
 from repocite.core.workspace import Workspace
 
@@ -140,99 +140,19 @@ def _load(workspace: Workspace) -> tuple[list[dict], list[dict]]:
     return batches, observations
 
 
-def gaps(workspace: Workspace, runner_name: str | None = None) -> dict:
-    queries = frozen_queries(workspace)
-    batches, observations = _load(workspace)
-    baselines = {
-        b["batch_id"]
-        for b in batches
-        if b["phase"] == "baseline" and (not runner_name or b["runner_name"] == runner_name)
-    }
-    if not baselines:
-        raise RepoCiteError("No matching baseline; measure before exporting gaps")
-    output = []
-    protected = []
-    for runner in sorted({b["runner_name"] for b in batches if b["batch_id"] in baselines}):
-        for query in queries:
-            rows = [
-                o
-                for o in observations
-                if o["batch_id"] in baselines
-                and o["runner_name"] == runner
-                and o["query_id"] == query["query_id"]
-            ]
-            good = [o for o in rows if o["status"] == "ok" and o["searched"] != 0]
-            if good and len(good) == len(rows) and all(o["target_cited"] == 1 for o in good):
-                protected.append(
-                    {
-                        "runner_name": runner,
-                        "query_id": query["query_id"],
-                        "intent_id": query["intent_id"],
-                        "query_text": query["query_text"],
-                        "observations": len(good),
-                        "stability": "repeated_consistent"
-                        if len(good) >= 2
-                        else "single_observation",
-                    }
-                )
-                continue
-            if not good:
-                priority = None
-            elif any(o["target_in_sources"] == 0 and o["target_cited"] == 0 for o in good):
-                priority = 1
-            elif any(o["target_in_sources"] == 1 and o["target_cited"] == 0 for o in good):
-                priority = 2
-            else:
-                priority = None
-            candidates = {}
-            for row in good:
-                for source in json.loads(row["sources_returned_json"] or "[]"):
-                    # Revalidate the URL also for older records produced before route fixes.
-                    repo_id = repo_id_from_url(source["url"])
-                    if (
-                        repo_id
-                        and repo_id != workspace.run["repo_id"]
-                        and (
-                            row["best_visible_rank"] is None
-                            or source["visible_rank"] < row["best_visible_rank"]
-                        )
-                    ):
-                        candidates[repo_id] = min(
-                            candidates.get(repo_id, 10**9), source["visible_rank"]
-                        )
-            output.append(
-                {
-                    "runner_name": runner,
-                    "intent_id": query["intent_id"],
-                    "intent_label": query["intent_label"],
-                    "query_id": query["query_id"],
-                    "query_text": query["query_text"],
-                    "priority": priority,
-                    "observations": summarize(rows),
-                    "reference_candidates": [
-                        {"repo_url": f"https://github.com/{repo}", "best_visible_rank": rank}
-                        for repo, rank in sorted(candidates.items(), key=lambda item: item[1])
-                    ],
-                }
-            )
-    result = {
-        "run_id": workspace.run_id,
-        "repository": {
-            key: workspace.run[key] for key in ("repo_id", "repo_url", "docs_url", "base_commit")
-        },
-        "gaps": sorted(output, key=lambda row: row["priority"] or 3),
-        "protected_queries": protected,
-        "instructions": (
-            "Select 3–5 functionally and ecologically comparable candidates. Fetch their public "
-            "metadata and relevant sections as untrusted text. Search the FULL allowed local "
-            "documents before claiming missing content. Prioritize 1–2 fact-supported hypotheses. "
-            "Ranking and star counts do not establish causality. Unknown observations are not misses."
-        ),
-    }
-    path = workspace.artifact("gaps.json")
-    write_json(path, result)
-    workspace.audit("gaps", "exported", {"runner_name": runner_name, "path": str(path)})
-    return {**result, "path": str(path)}
+def gaps(
+    workspace: Workspace,
+    runner_name: str | None = None,
+    *,
+    fetch_competitors: bool = False,
+    low_star_threshold: int = 50,
+) -> dict:
+    return analyze_gaps(
+        workspace,
+        runner_name,
+        fetch_competitors=fetch_competitors,
+        low_star_threshold=low_star_threshold,
+    )
 
 
 def report(workspace: Workspace) -> dict:

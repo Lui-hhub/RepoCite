@@ -3,6 +3,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+import sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -229,6 +230,12 @@ def evaluate(
     if not commit:
         raise RepoCiteError("--commit is required for publication evaluation")
     record, proposal, receipt = verified_proposal(workspace, change_id)
+    if proposal.metadata_suggestions and not metadata_updated:
+        print(
+            "Warning: verified proposal includes GitHub metadata_suggestions, "
+            "but --metadata-updated was not passed; remote description/topics are not verified.",
+            file=sys.stderr,
+        )
     checked = source_updated(workspace, proposal, receipt, commit, metadata_updated)
     with workspace.connection() as conn:
         conn.execute(

@@ -38,12 +38,18 @@ Write `<run>/facts.json` as `{"facts": [...]}`. A fact has `fact_id`, `category`
 supported capabilities, runtime/dependencies, inputs/outputs, minimal usage and
 limitations. For unknown facts, file/quote may be null. Run `facts verify --run ID`.
 
-Draft `<run>/queries.json` as `{"queries": [...]}`: each query has `query_id`,
-`intent_id`, `intent_label`, `query_text`, `is_representative`. Default to 4–5 core
-intents with three natural expressions each and exactly one representative per
-intent. Preserve language/ecosystem/runtime constraints across paraphrases. Never
-include the project, owner, URLs or forbidden brands. Ask the user to review the
-**complete** list, then use `queries freeze --run ID` (or `--yes` after confirmation).
+Run `repocite queries prompt --run ID` to obtain the current query design rules before
+drafting `<run>/queries.json` as `{"queries": [...]}`: each query has `query_id`,
+`intent_id`, `intent_label`, `query_text`, `is_representative` (plus optional
+`query_type` and `language`). Default to 4–5 core intents with three natural
+expressions each and exactly one representative per intent. At least 60% of queries
+should target tool discovery or alternative comparison rather than how-to DIY steps,
+avoiding reverse-engineered internal implementation checklists. Preserve
+language/ecosystem/runtime constraints across paraphrases. Never include the project,
+owner, URLs or forbidden brands. Run `repocite queries lint --run ID` to audit
+quality warnings and generate `<run>/queries_review.md`. Ask the user to review the
+**complete** list (directly or via `repocite review --run ID`), then use
+`queries freeze --run ID` (or `--yes` after confirmation).
 The frozen set cannot be edited; start a new run when the scope changes.
 
 Use `doctor --runner NAME` before `measure --run ID --runner NAME`. Default quota:
@@ -53,9 +59,10 @@ time in independent fresh sessions. Never paste an entire pack into one session.
 Use `import-results` only for actual returned results, keeping raw output intact.
 Use `resume` after failures; never resubmit completed calls.
 
-Run `gaps --run ID [--runner NAME]`. Retain already consistently cited themes as
-protected content. Choose 3–5 comparable repos from actual earlier visible sources,
-considering ecosystem and function (including smaller projects where useful).
+Run `gaps --run ID [--runner NAME] --fetch-competitors`. Retain already consistently
+cited themes as protected content. Prioritize 3–5 comparable repos from actual
+earlier visible sources—especially **low-star peers** that already rank well—and
+inspect `lexical_gaps.missing_in_repo` extracted from agents' real search queries.
 Read description, topics, headings, introduction and 1–2 relevant sections. Record
 the URLs and concrete expression differences. Star count/rank is not causal proof.
 
@@ -65,14 +72,24 @@ Focus each round on 1–2 clear, inexpensive changes. Write a proposal under
 `<run>/proposals/CHANGE.json` with `change_id`, `base_commit`, `hypothesis`,
 `status`, `doc_edits`, `metadata_suggestions`. Describe the hypothesis explicitly
 as a locally fact-supported rewrite addressing a real need, pending validation.
+When recall gaps exist and GitHub `description`/`topics` are empty, address them
+explicitly rather than only appending installation instructions.
 
 Each edit needs `file`, exact unique `old_text`, `new_text`, `intent_ids`, `query_ids`,
-verified known `fact_ids`, `reference_repos`, and `reason`. Each metadata suggestion
-needs `field` (`description` or `topics`), `value`, `fact_ids`, and `reason`.
-Preserve working relative links, code fences and protected expressions. Run
-`proposal verify --run ID --file PATH`; show the resulting diff to the user.
-If evidence is insufficient, record `status: no_actionable_gap` with empty edits
-and suggestions and explain why. Do not force a rewrite.
+verified known `fact_ids`, `reference_repos`, `reason`, and should declare
+`gap_type` (`recall_gap`/`citation_gap`/`both`), `missing_terms`, and
+`alternatives_rejected`. Each metadata suggestion needs `field` (`description` or
+`topics`), `value`, `fact_ids`, and `reason`. Preserve working relative links, code
+fences and protected expressions. Run `proposal verify --run ID --file PATH`; share
+the generated `<run>/proposals/CHANGE.review.md` (and `.diff`) or open
+`repocite review --run ID` (defaults to `127.0.0.1:8765` with a 3-hour auto-shutdown
+TTL, configurable via `--port`/`--ttl` or `REPOCITE_REVIEW_PORT`/`REPOCITE_REVIEW_TTL_SECONDS`)
+so the user can inspect metadata diffs, low-star
+competitors, and annotate or reject edits. If the user saves annotations or
+rejections, read `repocite feedback --run ID --format md` (or `review_feedback.md`)
+and revise with a new `change_id`. If evidence is insufficient, record
+`status: no_actionable_gap` with empty edits and suggestions and explain why. Do not
+force a rewrite.
 
 After the user publishes, run `evaluate --run ID --commit SHA --runner NAME`.
 The source gate must pass; `--force-eval` only overrides soft probe waiting. A

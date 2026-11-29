@@ -4,8 +4,7 @@ import difflib
 import json
 import re
 import subprocess
-import unicodedata
-from collections import Counter, defaultdict
+from collections import defaultdict
 from pathlib import Path
 
 from repocite import db
@@ -19,20 +18,27 @@ from repocite.core.common import (
     write_json,
 )
 from repocite.core.markdown import validate_documents
+from repocite.core.query_engine import (
+    freeze_queries as freeze_queries,
+)
+from repocite.core.query_engine import (
+    frozen_queries as frozen_queries,
+)
+from repocite.core.query_engine import (
+    prepare_queries as prepare_queries,
+)
+from repocite.core.query_engine import (
+    query_leaks as query_leaks,
+)
+from repocite.core.query_engine import (
+    unique as unique,
+)
+from repocite.core.query_engine import (
+    whitespace as whitespace,
+)
+from repocite.core.review_docs import write_proposal_review_md
 from repocite.core.workspace import Workspace, git
-from repocite.models import Facts, Proposal, Queries
-
-
-def whitespace(text: str) -> str:
-    return " ".join(text.split())
-
-
-def unique(values: list[str], label: str) -> None:
-    duplicates = [v for v, count in Counter(values).items() if count > 1]
-    if duplicates:
-        raise RepoCiteError(f"Duplicate {label}: {', '.join(duplicates)}")
-    for value in values:
-        safe_id(value)
+from repocite.models import Facts, Proposal
 
 
 def verify_facts(workspace: Workspace) -> dict:
@@ -91,94 +97,6 @@ def verified_facts(workspace: Workspace, *, check_sources: bool = True) -> Facts
             if digest(safe_file(workspace.root, name).read_bytes()) != sha:
                 raise RepoCiteError(f"Fact source changed after verification: {name}")
     return Facts.model_validate(read_json(path))
-
-
-def query_leaks(text: str, repo_id: str, forbidden: list[str] | None = None) -> list[str]:
-    folded = unicodedata.normalize("NFKC", text).casefold()
-    compact = re.sub(r"[\W_]", "", folded)
-    leaks = []
-    for term in [*repo_id.split("/"), *(forbidden or [])]:
-        token = unicodedata.normalize("NFKC", term).casefold()
-        squashed = re.sub(r"[\W_]", "", token)
-        if not squashed:
-            continue
-        if len(squashed) <= 3 and token.isascii():
-            found = bool(re.search(rf"(?<!\w){re.escape(token)}(?!\w)", folded))
-        else:
-            found = squashed in compact
-        if found:
-            leaks.append(term)
-    if re.search(r"(?:[a-z][a-z0-9+.-]*://|www\.|\b[\w-]+\.(?:com|org|io|dev|net)\b)", folded):
-        leaks.append("URL")
-    return leaks
-
-
-def prepare_queries(workspace: Workspace) -> tuple[Queries, int]:
-    verified_facts(workspace)
-    queries = Queries.model_validate(read_json(workspace.artifact("queries.json")))
-    unique([q.query_id for q in queries.queries], "query_id")
-    seen = set()
-    cleaned = []
-    for query in queries.queries:
-        safe_id(query.intent_id)
-        text = whitespace(query.query_text)
-        if not text:
-            raise RepoCiteError(f"{query.query_id}: query is empty")
-        leaked = query_leaks(text, workspace.run["repo_id"], workspace.snapshot["forbidden_terms"])
-        if leaked:
-            raise RepoCiteError(f"{query.query_id}: query leaks {', '.join(leaked)}")
-        key = unicodedata.normalize("NFKC", text).casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        cleaned.append(query.model_copy(update={"query_text": text}))
-    intents = defaultdict(list)
-    for query in cleaned:
-        intents[query.intent_id].append(query)
-    for intent_id, group in intents.items():
-        if sum(q.is_representative for q in group) != 1:
-            raise RepoCiteError(f"{intent_id}: designate exactly one representative query")
-        if len({q.intent_label for q in group}) != 1:
-            raise RepoCiteError(f"{intent_id}: intent labels must agree")
-    return Queries(queries=cleaned), len(queries.queries) - len(cleaned)
-
-
-def freeze_queries(workspace: Workspace, queries: Queries) -> dict:
-    # Always re-read after interactive confirmation, avoiding a check/use gap.
-    current, _ = prepare_queries(workspace)
-    if current != queries:
-        raise RepoCiteError("queries.json changed while waiting for confirmation")
-    frozen_path = workspace.artifact("queries_frozen.json")
-    with workspace.connection() as conn:
-        if conn.execute("SELECT 1 FROM queries WHERE run_id=?", (workspace.run_id,)).fetchone():
-            raise RepoCiteError("Queries are already frozen. Start a new run to change them.")
-        for q in queries.queries:
-            db.insert(
-                conn,
-                "queries",
-                {
-                    **q.model_dump(),
-                    "is_representative": int(q.is_representative),
-                    "run_id": workspace.run_id,
-                    "is_frozen": 1,
-                    "created_at": now(),
-                },
-            )
-        db.state(conn, workspace.run_id, "queries_frozen")
-        db.event(conn, workspace.run_id, "queries", "frozen", queries.model_dump())
-    write_json(frozen_path, queries.model_dump(), exclusive=True)
-    return {"frozen": len(queries.queries), "version": 1}
-
-
-def frozen_queries(workspace: Workspace) -> list[dict]:
-    with workspace.connection() as conn:
-        rows = conn.execute(
-            "SELECT * FROM queries WHERE run_id=? ORDER BY rowid",
-            (workspace.run_id,),
-        ).fetchall()
-    if not rows:
-        raise RepoCiteError("Freeze queries before measuring")
-    return [dict(row) for row in rows]
 
 
 def markdown_fences(text: str) -> bool:
@@ -326,9 +244,11 @@ def verify_proposal(workspace: Workspace, path: Path) -> dict:
                 "status": proposal.status,
             },
         )
+    review_path = write_proposal_review_md(workspace, proposal, diff)
     return {
         "change_id": proposal.change_id,
         "diff": str(diff_path) if diff else None,
+        "review_md": str(review_path),
         "status": proposal.status,
         "metadata_suggestions": [s.model_dump() for s in proposal.metadata_suggestions],
     }

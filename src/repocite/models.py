@@ -34,6 +34,10 @@ class Query(Contract):
     intent_label: str = Field(min_length=1)
     query_text: str = Field(min_length=1, max_length=200)
     is_representative: bool = False
+    query_type: Literal["tool_discovery", "alternative_comparison", "problem_solution"] | None = (
+        None
+    )
+    language: str | None = None
 
 
 class Queries(Contract):
@@ -49,6 +53,9 @@ class DocEdit(Contract):
     fact_ids: list[str] = Field(min_length=1)
     reference_repos: list[str] = Field(default_factory=list)
     reason: str = Field(min_length=1)
+    gap_type: Literal["recall_gap", "citation_gap", "both"] | None = None
+    missing_terms: list[str] = Field(default_factory=list)
+    alternatives_rejected: str | None = None
 
 
 class MetadataSuggestion(Contract):
@@ -108,6 +115,7 @@ class RunnerResult(Contract):
     searched: bool | None = Field(default=None, strict=True)
     sources: list[Source] = Field(default_factory=list)
     sources_complete: bool = Field(default=True, strict=True)
+    search_queries: list[str] = Field(default_factory=list)
 
     @field_validator("sources", mode="before")
     @classmethod

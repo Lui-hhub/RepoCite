@@ -22,15 +22,23 @@ from repocite.core.measure import (
 )
 from repocite.core.parsers import parse_output
 from repocite.core.probe import evaluate
+from repocite.core.query_engine import (
+    audit_queries,
+    freeze_queries,
+    lint_queries,
+    prepare_queries,
+    query_generation_prompt,
+    render_queries_review_md,
+)
 from repocite.core.reporter import gaps, report
 from repocite.core.validators import (
-    freeze_queries,
-    prepare_queries,
     verify_facts,
     verify_proposal,
 )
 from repocite.core.workspace import Workspace, initialize
 from repocite.models import Facts, ManualImport, Proposal, Queries, RunnerConfig, RunnerResult
+from repocite.review.server import DEFAULT_HOST, create_server, resolve_ttl, serve_with_ttl
+from repocite.review.store import ensure_review_docs, load_feedback, render_feedback_md
 
 
 def parser() -> argparse.ArgumentParser:
@@ -73,21 +81,25 @@ def parser() -> argparse.ArgumentParser:
     )
     doctor = command("doctor", run=False, runner=True)
     doctor.add_argument("--local", type=Path, default=Path.cwd())
-    for name in ("facts", "queries", "proposal"):
+    for name in ("facts", "proposal"):
         parent = commands.add_parser(name)
-        action = parent.add_subparsers(dest="action", required=True).add_parser(
-            "freeze" if name == "queries" else "verify"
-        )
+        action = parent.add_subparsers(dest="action", required=True).add_parser("verify")
         action.add_argument("--run", required=True)
-        if name == "queries":
-            action.add_argument(
+        if name == "proposal":
+            action.add_argument("--file", type=Path, required=True)
+
+    queries_cmd = commands.add_parser("queries")
+    queries_sub = queries_cmd.add_subparsers(dest="action", required=True)
+    for q_action in ("prompt", "lint", "freeze"):
+        sub = queries_sub.add_parser(q_action)
+        sub.add_argument("--run", required=True)
+        if q_action == "freeze":
+            sub.add_argument(
                 "--yes",
                 "-y",
                 action="store_true",
                 help="Confirm the displayed list noninteractively",
             )
-        if name == "proposal":
-            action.add_argument("--file", type=Path, required=True)
     measure = command("measure", runner=True)
     measure.add_argument(
         "--phase",
@@ -104,6 +116,34 @@ def parser() -> argparse.ArgumentParser:
     importer.add_argument("--file", type=Path, required=True)
     gap = command("gaps")
     gap.add_argument("--runner")
+    gap.add_argument(
+        "--fetch-competitors",
+        action="store_true",
+        help="Fetch public GitHub metadata and README structure for ranked competitors",
+    )
+    gap.add_argument(
+        "--low-star-threshold",
+        type=int,
+        default=50,
+        help="Star threshold for highlighting low-star competitors (default: 50)",
+    )
+    review_cmd = command("review")
+    review_cmd.add_argument("--host", default=DEFAULT_HOST)
+    review_cmd.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Port to bind (default: REPOCITE_REVIEW_PORT or 8765)",
+    )
+    review_cmd.add_argument(
+        "--ttl",
+        type=int,
+        default=None,
+        help="Auto-shutdown timeout in seconds, 0 to disable (default: REPOCITE_REVIEW_TTL_SECONDS or 10800)",
+    )
+    review_cmd.add_argument("--open", action="store_true", help="Open review UI in browser")
+    feedback_cmd = command("feedback")
+    feedback_cmd.add_argument("--format", choices=["json", "md"], default="json")
     evaluation = command("evaluate", runner=True)
     evaluation.add_argument("--commit")
     evaluation.add_argument("--change")
@@ -226,20 +266,38 @@ def dispatch(args) -> dict:
     if args.command == "facts":
         return verify_facts(workspace)
     if args.command == "queries":
+        if args.action == "prompt":
+            return {"run_id": workspace.run_id, "prompt": query_generation_prompt(workspace)}
+        if args.action == "lint":
+            return lint_queries(workspace)
         queries, removed = prepare_queries(workspace)
+        audit = audit_queries(
+            queries,
+            workspace.run["repo_id"],
+            workspace.snapshot.get("forbidden_terms", []),
+        )
         for query in queries.queries:
             print(
                 f"{query.query_id} [{query.intent_id}]{' *' if query.is_representative else ''} {query.query_text}",
                 file=sys.stderr,
             )
         print(f"Removed {removed} duplicate queries.", file=sys.stderr)
+        for warning in audit["warnings"]:
+            target = f"[{warning['query_id']}] " if warning["query_id"] else ""
+            print(f"Warning ({warning['rule']}): {target}{warning['message']}", file=sys.stderr)
         if not args.yes and (
             not sys.stdin.isatty() or input("Freeze this exact list? [y/N] ").strip().lower() != "y"
         ):
             raise RepoCiteError(
                 "Queries not frozen. Review the list, then confirm with --yes or interactively."
             )
-        return freeze_queries(workspace, queries)
+        frozen = freeze_queries(workspace, queries)
+        review_path = workspace.artifact("queries_review.md")
+        review_path.write_text(
+            render_queries_review_md(workspace, queries, audit, frozen=True),
+            encoding="utf-8",
+        )
+        return {**frozen, "review_md": str(review_path)}
     if args.command == "proposal":
         return verify_proposal(workspace, args.file.resolve())
     if args.command == "measure":
@@ -288,7 +346,56 @@ def dispatch(args) -> dict:
     if args.command == "import-results":
         return import_results(workspace, args.batch, args.file)
     if args.command == "gaps":
-        return gaps(workspace, args.runner)
+        return gaps(
+            workspace,
+            args.runner,
+            fetch_competitors=args.fetch_competitors,
+            low_star_threshold=args.low_star_threshold,
+        )
+    if args.command == "review":
+        ensure_review_docs(workspace)
+        ttl_seconds = resolve_ttl(args.ttl)
+        server = create_server(workspace, host=args.host, port=args.port)
+        actual_host, actual_port = server.server_address[:2]
+        url = f"http://{actual_host}:{actual_port}/"
+        ttl_note = (
+            f"Auto-shutdown after {ttl_seconds}s ({ttl_seconds / 3600:.1f}h)"
+            if ttl_seconds > 0
+            else "Auto-shutdown disabled"
+        )
+        print(
+            f"RepoCite review server running at {url}\n"
+            f"Feedback file: {workspace.artifact('review_feedback.md')}\n"
+            f"{ttl_note}. Press Ctrl+C to stop.",
+            file=sys.stderr,
+            flush=True,
+        )
+        if args.open:
+            webbrowser.open(url)
+        expired = serve_with_ttl(server, ttl_seconds)
+        return {
+            "url": url,
+            "ttl_seconds": ttl_seconds,
+            "expired": expired,
+            "feedback_md": str(workspace.artifact("review_feedback.md")),
+            "feedback_json": str(workspace.artifact("review_feedback.json")),
+        }
+    if args.command == "feedback":
+        data = load_feedback(workspace)
+        md_text = render_feedback_md(workspace, data)
+        if args.format == "md":
+            return {
+                "run_id": workspace.run_id,
+                "format": "md",
+                "feedback_md": str(workspace.artifact("review_feedback.md")),
+                "content": md_text,
+            }
+        return {
+            "run_id": workspace.run_id,
+            "feedback_md": str(workspace.artifact("review_feedback.md")),
+            "feedback_json": str(workspace.artifact("review_feedback.json")),
+            "feedback": data,
+        }
     if args.command == "evaluate":
         return evaluate(
             workspace,
@@ -328,7 +435,10 @@ def dispatch(args) -> dict:
 def main(argv: list[str] | None = None) -> int:
     try:
         result = dispatch(parser().parse_args(argv))
-        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if result.get("format") == "md" and "content" in result:
+            print(result["content"])
+        else:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
         # Failed calls remain resumable, but automation must see a nonzero exit status.
         return 1 if result.get("total_failed", 0) else 0
     except (RepoCiteError, ValidationError, OSError, UnicodeError, sqlite3.Error) as exc:

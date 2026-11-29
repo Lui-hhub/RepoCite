@@ -53,13 +53,20 @@ uv run repocite doctor --runner manual
 repocite init --repo https://github.com/owner/repo --local . --files README.md
 # Agent 写入 .repocite/RUN/facts.json（格式见 examples/）
 repocite facts verify --run RUN
-# Agent 写入 .repocite/RUN/queries.json；人工检查全部查询
+# Agent 参考规范起草查询，并用模块化规则体检
+repocite queries prompt --run RUN
+# Agent 写入 .repocite/RUN/queries.json
+repocite queries lint --run RUN
 repocite queries freeze --run RUN
 repocite measure --run RUN --phase baseline --runner codex
-repocite gaps --run RUN --runner codex
-# Agent 读取对照资料、全文核查本地文档，写入提案
+repocite gaps --run RUN --runner codex --fetch-competitors
+# Agent 读取对照资料与真实检索词缺失，写入提案
 repocite proposal verify --run RUN --file .repocite/RUN/proposals/CHANGE.json
-# 用户审阅 .diff，自行 git apply、commit、push，并按需更新远端元信息
+# 打开本地审阅与标注工作台（默认 127.0.0.1:8765，3 小时后自动关闭；支持 --port / --ttl / REPOCITE_REVIEW_PORT / REPOCITE_REVIEW_TTL_SECONDS）
+repocite review --run RUN --open
+# Agent 读取人工批注与打回意见进行修改
+repocite feedback --run RUN --format md
+# 用户审阅 .diff 与 .review.md，自行 git apply、commit、push，并按需更新远端元信息
 repocite evaluate --run RUN --commit SHA --runner codex
 repocite report --run RUN --open
 ```
