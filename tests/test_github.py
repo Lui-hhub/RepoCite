@@ -58,5 +58,16 @@ def test_token_is_limited_to_https_github_api_and_removed_on_redirect(monkeypatc
 def test_public_access_without_gh_or_token(monkeypatch):
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    monkeypatch.setattr("repocite.core.github.shutil.which", lambda _: None)
+    monkeypatch.setattr("repocite.core.github.find_gh_binary", lambda: None)
     assert existing_github_token() is None
+
+
+def test_find_gh_binary_fallback_paths(monkeypatch, tmp_path):
+    from repocite.core.github import find_gh_binary
+
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text("#!/bin/sh\n")
+    fake_gh.chmod(0o755)
+    monkeypatch.setattr("repocite.core.github.shutil.which", lambda _: None)
+    monkeypatch.setattr("repocite.core.github.GH_FALLBACK_PATHS", (str(fake_gh),))
+    assert find_gh_binary() == str(fake_gh)

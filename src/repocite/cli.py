@@ -24,7 +24,7 @@ from repocite.core.measure import (
     import_results,
 )
 from repocite.core.parsers import parse_output
-from repocite.core.probe import evaluate
+from repocite.core.probe import check_indexation, evaluate
 from repocite.core.query_engine import (
     audit_queries,
     freeze_queries,
@@ -66,6 +66,7 @@ def parser() -> argparse.ArgumentParser:
         help="Repository root (default: current directory)",
     )
     commands = cli.add_subparsers(dest="command", required=True)
+    # Keep subcommand list aligned across parser and dispatch.
 
     def command(name, *, run=True, runner=False):
         sub = commands.add_parser(name)
@@ -81,6 +82,13 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--local", type=Path, default=Path.cwd())
     init.add_argument("--files", nargs="+", default=["README.md"])
     init.add_argument("--docs-url")
+    init.add_argument(
+        "--source-url",
+        action="append",
+        dest="source_urls",
+        default=[],
+        help="Additional official surface URL such as PyPI, npm, or GitHub Pages (repeatable)",
+    )
     init.add_argument("--forbid", nargs="*", default=[])
     init.add_argument(
         "--ambiguous-name",
@@ -165,6 +173,12 @@ def parser() -> argparse.ArgumentParser:
     importer.add_argument("--file", type=Path, required=True)
     gap = command("gaps")
     gap.add_argument("--runner")
+    gap.add_argument("--config", type=Path, help="Additional runners.toml override")
+    gap.add_argument(
+        "--check-indexation",
+        action="store_true",
+        help="Run a lightweight site: indexation check before exporting gaps",
+    )
     gap.add_argument(
         "--fetch-competitors",
         action="store_true",
@@ -176,6 +190,15 @@ def parser() -> argparse.ArgumentParser:
         default=50,
         help="Star threshold for highlighting low-star competitors (default: 50)",
     )
+    index_check = command("index-check", runner=True)
+    index_check.add_argument(
+        "--source-url",
+        action="append",
+        dest="source_urls",
+        default=[],
+        help="Additional official surface URL to probe (repeatable)",
+    )
+    index_check.add_argument("--export", type=Path)
     review_cmd = command("review")
     review_cmd.add_argument("--host", default=DEFAULT_HOST)
     review_cmd.add_argument(
@@ -218,6 +241,13 @@ def parser() -> argparse.ArgumentParser:
     evaluation.add_argument("--intents", nargs="+")
     evaluation.add_argument("--export", type=Path)
     evaluation.add_argument("--probe-batch")
+    evaluation.add_argument(
+        "--extra-source",
+        action="append",
+        dest="extra_sources",
+        default=[],
+        help="Track newly published external surface URLs separately (repeatable)",
+    )
     evaluation.add_argument(
         "--concurrency", type=int, default=None, help="Override runner concurrency (1-32)"
     )
@@ -286,6 +316,7 @@ def dispatch(args) -> dict:
             mode=args.mode,
             seed_queries=args.seed_queries,
             target_language=args.lang,
+            extra_sources=args.source_urls,
         )
         return {
             "run_id": workspace.run_id,
@@ -294,6 +325,7 @@ def dispatch(args) -> dict:
             "mode": args.mode,
             "target_language": args.lang,
             "seed_queries": workspace.snapshot.get("seed_queries", []),
+            "extra_sources": workspace.snapshot.get("extra_sources", []),
             "next": "Create facts.json, then run facts verify",
         }
     if args.command == "doctor":
@@ -519,11 +551,28 @@ def dispatch(args) -> dict:
     if args.command == "import-results":
         return import_results(workspace, args.batch, args.file)
     if args.command == "gaps":
+        if args.check_indexation:
+            runner_name = args.runner or "codex"
+            check_indexation(
+                workspace,
+                runner_name,
+                load_runner(runner_name, workspace.root, args.config),
+                progress=progress,
+            )
         return gaps(
             workspace,
             args.runner,
             fetch_competitors=args.fetch_competitors,
             low_star_threshold=args.low_star_threshold,
+        )
+    if args.command == "index-check":
+        return check_indexation(
+            workspace,
+            args.runner,
+            load_runner(args.runner, workspace.root, args.config),
+            extra_sources=args.source_urls,
+            export=args.export,
+            progress=progress,
         )
     if args.command == "review":
         if args.stop:
@@ -611,6 +660,7 @@ def dispatch(args) -> dict:
             recheck=args.recheck,
             export=args.export,
             probe_batch=args.probe_batch,
+            extra_sources=args.extra_sources,
             choose=choose_evaluation,
             progress=progress,
         )
@@ -626,6 +676,8 @@ def dispatch(args) -> dict:
                 "verdict",
                 "html",
                 "csv",
+                "indexation",
+                "extra_sources",
                 "runners",
                 "publications",
             )

@@ -1,6 +1,13 @@
 import pytest
 
-from repocite.core.url_matcher import classify_url, normalize_url, repo_id_from_url
+from repocite.core.url_matcher import (
+    classify_url,
+    github_topic_from_url,
+    github_url_pattern,
+    normalize_url,
+    repo_id_from_url,
+    surface_kind,
+)
 
 
 @pytest.mark.parametrize(
@@ -14,7 +21,11 @@ from repocite.core.url_matcher import classify_url, normalize_url, repo_id_from_
         ("https://github.com/sampleco/atlas-kit/pull/2", "repo_related"),
         ("https://github.com/sampleco/atlas-kit/wiki", "repo_related"),
         ("https://github.com/sampleco/atlas-kit/discussions/4", "repo_related"),
-        ("https://github.com/sampleco/atlas-kit/blob/main/docs/README.md", "repo_related"),
+        ("https://github.com/sampleco/atlas-kit/blob/main/docs/README.md", "repo_doc"),
+        ("https://github.com/sampleco/atlas-kit/blob/main/README.zh-CN.md", "repo_doc"),
+        ("https://github.com/sampleco/atlas-kit/blob/main/SKILL.md", "repo_doc"),
+        ("https://github.com/sampleco/atlas-kit/blob/main/skills/audit/SKILL.md", "repo_doc"),
+        ("https://github.com/sampleco/atlas-kit/blob/main/src/app.py", "repo_related"),
         ("https://github.com/other/atlas-kit", "external_repo"),
         ("https://github.com/sampleco/atlas-kit-extra", "external_repo"),
         ("https://github.com.evil.test/sampleco/atlas-kit", "third_party_mention"),
@@ -90,3 +101,21 @@ def test_github_navigation_is_not_a_repository(path):
 @pytest.mark.parametrize("repo_id", ["topics-tools/cli", "organization/repo", "owner/topics"])
 def test_navigation_words_do_not_reject_real_repo_boundaries(repo_id):
     assert repo_id_from_url(f"https://github.com/{repo_id}") == repo_id
+
+
+def test_extra_sources_and_surface_helpers():
+    match = classify_url(
+        "https://pypi.org/project/atlas-kit/",
+        "sampleco/atlas-kit",
+        extra_sources=["https://pypi.org/project/atlas-kit"],
+    )
+    assert match is not None and match.page_type == "official_source"
+    assert surface_kind("https://pypi.org/project/atlas-kit/") == "pypi"
+    assert surface_kind("https://sampleco.github.io/atlas-kit/") == "github_pages"
+    assert github_topic_from_url("https://github.com/topics/repo-audit?o=desc") == "repo-audit"
+    assert github_url_pattern("https://github.com/topics/repo-audit") == "topic_page"
+    assert (
+        github_url_pattern("https://github.com/sampleco/atlas-kit/blob/main/skills/csv/SKILL.md")
+        == "subpath_doc"
+    )
+    assert github_url_pattern("https://sampleco.github.io/atlas-kit/") == "github_pages"

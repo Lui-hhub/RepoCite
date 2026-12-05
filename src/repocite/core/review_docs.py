@@ -61,6 +61,47 @@ def render_proposal_review_md(
             g.get("priority") == 1 for g in gaps_data.get("gaps", [])
         )
     suggested_fields = {s.field for s in proposal.metadata_suggestions}
+    if proposal.status != "no_actionable_gap":
+        for item in proposal.metadata_suggestions:
+            if item.field == "description" and len(str(item.value)) > 120:
+                warnings.append(
+                    f"建议的 GitHub `description` 长度为 {len(str(item.value))} 字符（建议 ≤ 120 字符并前置核心关键词以提升 `<title>` 密度）。"
+                )
+        if gaps_data:
+            observed_topics = [
+                t["topic"]
+                for t in ((gaps_data.get("hub_opportunities") or {}).get("topic_pages") or [])
+                if not t.get("in_repo_topics")
+            ]
+            proposed_topics = {
+                str(t).lower()
+                for item in proposal.metadata_suggestions
+                if item.field == "topics"
+                for t in item.value
+            }
+            missing_observed = [t for t in observed_topics if t not in proposed_topics]
+            if missing_observed:
+                warnings.append(
+                    "本轮盲测实测命中了 GitHub Topic 聚合页（"
+                    + ", ".join(f"`{t}`" for t in missing_observed[:6])
+                    + "），但提案 `topics` 尚未包含这些词。"
+                )
+            source_opps = gaps_data.get("source_opportunities") or []
+            has_index_gap = bool((gaps_data.get("funnel") or {}).get("indexation_gap"))
+            subpath_winners = any(
+                "subpath_doc" in (c.get("url_patterns") or [])
+                for c in (gaps_data.get("low_star_competitors") or [])
+            )
+            has_create_subdoc = any(e.action == "create" for e in proposal.doc_edits)
+            if (
+                (has_index_gap or source_opps or subpath_winners)
+                and not proposal.source_suggestions
+                and not proposal.distribution_drafts
+                and not has_create_subdoc
+            ):
+                warnings.append(
+                    "当前检测到索引/多信息源机会或低 Star 竞品依赖语义子文档，但提案仅包含常规文本编辑，尚未给出信息源扩展、目录分发或子路径文档建议。"
+                )
     if proposal.status != "no_actionable_gap" and has_recall_gap:
         if not meta.get("description") and "description" not in suggested_fields:
             warnings.append(
@@ -135,6 +176,35 @@ def render_proposal_review_md(
     else:
         lines.extend(["本提案不包含文档文本修改。", ""])
 
+    lines.extend(["## 2.5 多信息源扩展建议（轨道 B）", ""])
+    if proposal.source_suggestions:
+        for idx, item in enumerate(proposal.source_suggestions, start=1):
+            target = f" · `{item.target_url}`" if item.target_url else ""
+            lines.append(f"### Source #{idx} · `{item.kind}` — {item.name}{target}")
+            lines.append("")
+            lines.append(f"- **支撑事实 (`fact_ids`)**: `{', '.join(item.fact_ids)}`")
+            lines.append(f"- **理由**: {item.reason}")
+            if item.checklist:
+                lines.append("- **上线核对清单**:")
+                for step in item.checklist:
+                    lines.append(f"  - {step}")
+            lines.append("")
+    else:
+        lines.extend(["本提案暂未包含外部信息源扩展建议。", ""])
+
+    lines.extend(["## 2.6 枢纽目录分发草稿（轨道 C · 需人工审阅后自行提交 PR）", ""])
+    if proposal.distribution_drafts:
+        lines.append("| 目标枢纽仓 | 建议一行介绍草稿 | 支撑事实 | 理由 |")
+        lines.append("| --- | --- | --- | --- |")
+        for draft in proposal.distribution_drafts:
+            lines.append(
+                f"| `{_cell(draft.target_repo)}` | {_cell(draft.entry_text)} | "
+                f"`{', '.join(draft.fact_ids)}` | {_cell(draft.reason)} |"
+            )
+        lines.append("")
+    else:
+        lines.extend(["本提案暂未包含枢纽目录分发草稿。", ""])
+
     lines.extend(["## 3. Unified Diff 预览", ""])
     if diff.strip():
         lines.extend(["```diff", diff.rstrip("\n"), "```", ""])
@@ -150,9 +220,9 @@ def render_proposal_review_md(
             stars = comp.get("stargazers_count")
             star_text = str(stars) if stars is not None else "?"
             cdesc = (comp.get("description") or "").replace("|", "\\|")[:120]
-            lines.append(
-                f"| [{comp['repo_id']}]({comp['repo_url']}) | {star_text} | #{comp['best_visible_rank']} | {cdesc} |"
-            )
+            repo_url = comp.get("repo_url") or f"https://github.com/{comp['repo_id']}"
+            rank = comp.get("best_visible_rank", "?")
+            lines.append(f"| [{comp['repo_id']}]({repo_url}) | {star_text} | #{rank} | {cdesc} |")
         lines.append("")
 
     return "\n".join(lines)

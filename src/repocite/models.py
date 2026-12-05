@@ -38,6 +38,7 @@ class Query(Contract):
         None
     )
     language: str | None = None
+    difficulty: Literal["broad", "niche", "long_tail"] | None = None
 
 
 class Queries(Contract):
@@ -91,6 +92,41 @@ class MetadataSuggestion(Contract):
         return self
 
 
+class SourceSuggestion(Contract):
+    kind: Literal[
+        "pypi",
+        "npm",
+        "crates",
+        "github_pages",
+        "skill_registry",
+        "github_release",
+        "other",
+    ]
+    name: str = Field(min_length=1)
+    target_url: str | None = None
+    fact_ids: list[str] = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    checklist: list[str] = Field(default_factory=list)
+
+    @field_validator("target_url")
+    @classmethod
+    def valid_target_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        from repocite.core.url_matcher import normalize_url
+
+        if not normalize_url(value):
+            raise ValueError("target_url must be an absolute HTTP(S) URL")
+        return value
+
+
+class DistributionDraft(Contract):
+    target_repo: str = Field(min_length=1)
+    entry_text: str = Field(min_length=1, max_length=300)
+    fact_ids: list[str] = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
 class Proposal(Contract):
     change_id: str
     base_commit: str
@@ -98,10 +134,17 @@ class Proposal(Contract):
     status: Literal["proposed", "no_actionable_gap"] = "proposed"
     doc_edits: list[DocEdit] = Field(default_factory=list)
     metadata_suggestions: list[MetadataSuggestion] = Field(default_factory=list)
+    source_suggestions: list[SourceSuggestion] = Field(default_factory=list)
+    distribution_drafts: list[DistributionDraft] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def actionable(self) -> Proposal:
-        has_edits = bool(self.doc_edits or self.metadata_suggestions)
+        has_edits = bool(
+            self.doc_edits
+            or self.metadata_suggestions
+            or self.source_suggestions
+            or self.distribution_drafts
+        )
         if (self.status == "no_actionable_gap") == has_edits:
             raise ValueError("Use no_actionable_gap only when there are no edits or suggestions")
         return self

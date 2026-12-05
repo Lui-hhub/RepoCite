@@ -5,12 +5,12 @@ import json
 import re
 import sys
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
 from repocite import db
-from repocite.core.common import RepoCiteError, digest, now, read_json
+from repocite.core.common import RepoCiteError, digest, now, read_json, write_json
 from repocite.core.github import public_github_client
 from repocite.core.measure import (
     batch_row,
@@ -22,8 +22,159 @@ from repocite.core.measure import (
     read_observation,
 )
 from repocite.core.parsers import score
+from repocite.core.url_matcher import classify_url, normalize_url, surface_kind
 from repocite.core.workspace import Workspace, git
 from repocite.models import Proposal, RunnerConfig, RunnerResult
+
+
+def load_extra_sources(workspace: Workspace, new_sources: list[str] | None = None) -> list[str]:
+    """Load and merge declared extra official sources from snapshot, extra_sources.json, and CLI args."""
+    snapshot = workspace.snapshot
+    combined: list[str] = list(snapshot.get("extra_sources") or [])
+    extra_path = workspace.artifact("extra_sources.json")
+    if extra_path.is_file():
+        combined.extend(read_json(extra_path).get("extra_sources") or [])
+    for src in new_sources or []:
+        norm = normalize_url(src)
+        if not norm:
+            raise RepoCiteError(f"Invalid --extra-source / --source-url: {src}")
+        combined.append(norm)
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for url in combined:
+        norm = normalize_url(url)
+        if norm and norm not in seen:
+            seen.add(norm)
+            deduped.append(norm)
+    return deduped
+
+
+def check_indexation(
+    workspace: Workspace,
+    runner_name: str,
+    config: RunnerConfig,
+    *,
+    extra_sources: list[str] | None = None,
+    export: Path | None = None,
+    progress=None,
+) -> dict:
+    """Run lightweight target-aware site: probes to check search indexation per surface."""
+    snapshot = workspace.snapshot
+    repo_id = workspace.run["repo_id"]
+    all_extra = load_extra_sources(workspace, extra_sources)
+    if extra_sources:
+        write_json(workspace.artifact("extra_sources.json"), {"extra_sources": all_extra})
+
+    targets: list[tuple[str, str, str]] = [
+        (
+            "repo_home",
+            f"https://github.com/{repo_id}",
+            f"Check live search indexation for site:github.com/{repo_id}. "
+            "List matching URLs and quote visible snippets if indexed; say not indexed if no results.",
+        )
+    ]
+    candidate_surfaces: list[str] = []
+    if workspace.run.get("docs_url"):
+        candidate_surfaces.append(workspace.run["docs_url"])
+    hp = (snapshot.get("github_metadata") or {}).get("homepage")
+    if hp and normalize_url(hp):
+        candidate_surfaces.append(hp)
+    candidate_surfaces.extend(all_extra)
+
+    seen_targets = {targets[0][1]}
+    for raw_url in candidate_surfaces:
+        norm = normalize_url(raw_url)
+        if not norm or norm in seen_targets:
+            continue
+        seen_targets.add(norm)
+        parsed = urlsplit(norm)
+        site_target = f"{parsed.netloc}{parsed.path.rstrip('/')}"
+        targets.append(
+            (
+                surface_kind(norm),
+                norm,
+                f"Check live search indexation for site:{site_target}. "
+                "List matching URLs and quote visible snippets if indexed; say not indexed if no results.",
+            )
+        )
+        if len(targets) >= 3:
+            break
+
+    batch = create_batch(
+        workspace,
+        runner_name,
+        config,
+        "probe",
+        0,
+        probe_queries=[q for _, _, q in targets],
+    )
+    workspace.audit(
+        "index_check",
+        "probe_created",
+        {"batch_id": batch["batch_id"], "surfaces": [url for _, url, _ in targets]},
+    )
+    if config.kind == "manual":
+        pack = export_manual(
+            workspace,
+            batch["batch_id"],
+            export or workspace.artifact(f"batches/{batch['batch_id']}_pack.json"),
+        )
+        return {**pack, "next": "Import manual index-check probe results via import-results"}
+
+    execute_batch(workspace, batch["batch_id"], progress)
+    with workspace.connection() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM observations WHERE batch_id=? ORDER BY rowid", (batch["batch_id"],)
+            )
+        ]
+
+    surfaces: list[dict] = []
+    for (kind, url, _), row in zip(targets, rows, strict=False):
+        if row["status"] != "ok" or row["searched"] == 0 or row["searched"] is None:
+            surfaces.append({"kind": kind, "url": url, "status": "unknown", "matched_urls": []})
+            continue
+        parsed_res = RunnerResult.model_validate(read_observation(workspace, row)["parsed_result"])
+        matched: list[str] = []
+        target_parsed = urlsplit(url)
+        target_prefix = target_parsed.path.rstrip("/")
+        for src in parsed_res.sources:
+            norm_src = normalize_url(src.url)
+            if not norm_src:
+                continue
+            if kind == "repo_home":
+                m = classify_url(norm_src, repo_id, workspace.run.get("docs_url"))
+                if m and m.page_type in {"repo_home", "repo_doc", "official_docs"}:
+                    matched.append(norm_src)
+            else:
+                src_parsed = urlsplit(norm_src)
+                if src_parsed.netloc == target_parsed.netloc and (
+                    not target_prefix
+                    or src_parsed.path == target_prefix
+                    or src_parsed.path.startswith(target_prefix + "/")
+                ):
+                    matched.append(norm_src)
+        surfaces.append(
+            {
+                "kind": kind,
+                "url": url,
+                "status": "indexed_observed" if matched else "not_observed",
+                "matched_urls": matched[:5],
+            }
+        )
+
+    payload = {
+        "run_id": workspace.run_id,
+        "batch_id": batch["batch_id"],
+        "runner_name": runner_name,
+        "checked_at": now(),
+        "repo_indexed": bool(surfaces and surfaces[0]["status"] == "indexed_observed"),
+        "surfaces": surfaces,
+    }
+    write_json(workspace.artifact("index_check.json"), payload)
+    workspace.audit("index_check", "checked", payload)
+    return payload
 
 
 def verified_proposal(
@@ -207,9 +358,14 @@ def evaluate(
     recheck: bool = False,
     export: Path | None = None,
     probe_batch: str | None = None,
+    extra_sources: list[str] | None = None,
     choose=None,
     progress=None,
 ) -> dict:
+    if extra_sources:
+        merged_sources = load_extra_sources(workspace, extra_sources)
+        write_json(workspace.artifact("extra_sources.json"), {"extra_sources": merged_sources})
+        workspace.audit("evaluate", "sources_registered", {"extra_sources": merged_sources})
     baseline = ensure_comparable(workspace, runner_name, config)
     if recheck:
         if not intents:
@@ -241,12 +397,13 @@ def evaluate(
     checked = source_updated(workspace, proposal, receipt, commit, metadata_updated)
     with workspace.connection() as conn:
         conn.execute(
-            "UPDATE proposals SET published_commit=?, metadata_updated=?, source_updated=?, published_at=? WHERE change_id=?",
+            "UPDATE proposals SET published_commit=?, metadata_updated=?, source_updated=?, published_at=? WHERE run_id=? AND change_id=?",
             (
                 checked["commit"],
                 int(metadata_updated),
                 checked["source_updated"],
                 now(),
+                workspace.run_id,
                 proposal.change_id,
             ),
         )
@@ -327,8 +484,8 @@ def evaluate(
         evidence = version_evidence(workspace, probe_id, added, removed)
     with workspace.connection() as conn:
         conn.execute(
-            "UPDATE proposals SET search_version_evidence=? WHERE change_id=?",
-            (evidence, proposal.change_id),
+            "UPDATE proposals SET search_version_evidence=? WHERE run_id=? AND change_id=?",
+            (evidence, workspace.run_id, proposal.change_id),
         )
         db.event(
             conn,
@@ -369,8 +526,8 @@ def evaluate(
     batch = create_batch(workspace, runner_name, config, "post_eval", baseline["repeats"], selected)
     with workspace.connection() as conn:
         conn.execute(
-            "UPDATE proposals SET eval_batch_id=?, evaluated_at=? WHERE change_id=?",
-            (batch["batch_id"], now(), proposal.change_id),
+            "UPDATE proposals SET eval_batch_id=?, evaluated_at=? WHERE run_id=? AND change_id=?",
+            (batch["batch_id"], now(), workspace.run_id, proposal.change_id),
         )
         db.event(
             conn,

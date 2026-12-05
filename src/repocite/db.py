@@ -40,10 +40,11 @@ CREATE TABLE IF NOT EXISTS observations (
  FOREIGN KEY(run_id, query_id) REFERENCES queries(run_id, query_id)
 );
 CREATE TABLE IF NOT EXISTS proposals (
- change_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(run_id), base_commit TEXT NOT NULL,
+ run_id TEXT NOT NULL REFERENCES runs(run_id), change_id TEXT NOT NULL, base_commit TEXT NOT NULL,
  published_commit TEXT, proposal_json_path TEXT NOT NULL, diff_path TEXT, metadata_updated INTEGER,
  source_updated TEXT, search_version_evidence TEXT, eval_batch_id TEXT, verdict TEXT,
- created_at TEXT NOT NULL, published_at TEXT, evaluated_at TEXT
+ created_at TEXT NOT NULL, published_at TEXT, evaluated_at TEXT,
+ PRIMARY KEY(run_id, change_id)
 );
 CREATE TABLE IF NOT EXISTS audit_events (
  event_id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL REFERENCES runs(run_id),
@@ -68,8 +69,52 @@ CREATE TRIGGER IF NOT EXISTS audit_update BEFORE UPDATE ON audit_events
  BEGIN SELECT RAISE(ABORT, 'Audit events are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_delete BEFORE DELETE ON audit_events
  BEGIN SELECT RAISE(ABORT, 'Audit events are append-only'); END;
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 """
+
+
+def _migrate_proposals_pk(conn: sqlite3.Connection) -> None:
+    """Rebuild legacy proposals tables where change_id was globally unique instead of (run_id, change_id)."""
+    cols = conn.execute("PRAGMA table_info(proposals)").fetchall()
+    if not cols:
+        return
+    pk_map = {row[1]: row[5] for row in cols}
+    if pk_map.get("run_id", 0) > 0:
+        return
+    conn.execute("PRAGMA foreign_keys = OFF")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            """
+            CREATE TABLE proposals_v2 (
+             run_id TEXT NOT NULL REFERENCES runs(run_id), change_id TEXT NOT NULL, base_commit TEXT NOT NULL,
+             published_commit TEXT, proposal_json_path TEXT NOT NULL, diff_path TEXT, metadata_updated INTEGER,
+             source_updated TEXT, search_version_evidence TEXT, eval_batch_id TEXT, verdict TEXT,
+             created_at TEXT NOT NULL, published_at TEXT, evaluated_at TEXT,
+             PRIMARY KEY(run_id, change_id)
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO proposals_v2 (
+             run_id, change_id, base_commit, published_commit, proposal_json_path, diff_path,
+             metadata_updated, source_updated, search_version_evidence, eval_batch_id, verdict,
+             created_at, published_at, evaluated_at
+            )
+            SELECT run_id, change_id, base_commit, published_commit, proposal_json_path, diff_path,
+             metadata_updated, source_updated, search_version_evidence, eval_batch_id, verdict,
+             created_at, published_at, evaluated_at
+            FROM proposals
+            """
+        )
+        conn.execute("DROP TABLE proposals")
+        conn.execute("ALTER TABLE proposals_v2 RENAME TO proposals")
+        conn.execute("PRAGMA user_version = 2")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 
 @contextmanager
@@ -77,6 +122,7 @@ def connect(path: Path) -> Iterator[sqlite3.Connection]:
     db = sqlite3.connect(path, timeout=30)
     try:
         db.row_factory = sqlite3.Row
+        _migrate_proposals_pk(db)
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA journal_mode = WAL")
         with db:

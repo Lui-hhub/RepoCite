@@ -89,7 +89,136 @@ class Match:
     page_type: str
 
 
-def classify_url(url: str, target_repo: str, docs_url: str | None = None) -> Match | None:
+DOC_SUFFIXES = (".md", ".markdown", ".mdown", ".rst")
+TOPIC_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,49}$")
+PACKAGE_REGISTRY_HOSTS = {"pypi.org", "npmjs.com", "crates.io", "pkg.go.dev", "hub.docker.com"}
+SKILL_REGISTRY_HOSTS = {"skills.sh", "clawhub.ai", "clawhub.com", "smithery.ai", "glama.ai"}
+
+
+def surface_kind(url: str) -> str:
+    """Classify an external official source URL by ecosystem host."""
+    normalized = normalize_url(url)
+    if not normalized:
+        return "official_docs"
+    host = (urlsplit(normalized).hostname or "").lower()
+    if host == "pypi.org":
+        return "pypi"
+    if host == "npmjs.com":
+        return "npm"
+    if host == "crates.io":
+        return "crates"
+    if host == "pkg.go.dev":
+        return "pkg_go"
+    if host == "hub.docker.com":
+        return "docker_hub"
+    if host.endswith(".github.io"):
+        return "github_pages"
+    if host in SKILL_REGISTRY_HOSTS:
+        return "skill_registry"
+    return "official_docs"
+
+
+def is_repo_doc_path(tail: list[str], netloc: str) -> bool:
+    """Return True if a GitHub blob/raw path points to a localized README, SKILL.md, or docs/*.md."""
+    if netloc == "github.com" and len(tail) >= 3 and tail[0] in {"blob", "raw"}:
+        rel = [p.lower() for p in tail[2:]]
+    elif netloc == "raw.githubusercontent.com" and len(tail) >= 2:
+        rel = [p.lower() for p in tail[1:]]
+    else:
+        return False
+    if not rel:
+        return False
+    if len(rel) == 1:
+        name = rel[0]
+        return name == "skill.md" or (name.startswith("readme.") and name.endswith(DOC_SUFFIXES))
+    if rel[0] == "docs" and rel[-1].endswith(DOC_SUFFIXES):
+        return True
+    if rel[0] == "skills" and rel[-1].endswith(DOC_SUFFIXES):
+        return True
+    if (
+        len(rel) >= 3
+        and rel[0] == ".agents"
+        and rel[1] == "skills"
+        and rel[-1].endswith(DOC_SUFFIXES)
+    ):
+        return True
+    return False
+
+
+def github_topic_from_url(url: str) -> str | None:
+    normalized = normalize_url(url)
+    if not normalized:
+        return None
+    parsed = urlsplit(normalized)
+    if parsed.netloc != "github.com":
+        return None
+    parts = parsed.path.strip("/").split("/")
+    if len(parts) == 2 and parts[0].lower() == "topics":
+        slug = parts[1].lower()
+        return slug if TOPIC_SLUG_RE.fullmatch(slug) else None
+    return None
+
+
+def github_url_pattern(url: str) -> str:
+    normalized = normalize_url(url)
+    if not normalized:
+        return "web"
+    if github_topic_from_url(normalized):
+        return "topic_page"
+    parsed = urlsplit(normalized)
+    host = (parsed.hostname or "").lower()
+    if host.endswith(".github.io"):
+        return "github_pages"
+    if host in PACKAGE_REGISTRY_HOSTS:
+        return "package_registry"
+    if repo_id_from_url(normalized):
+        parts = parsed.path.strip("/").split("/")
+        tail = parts[2:]
+        if not tail:
+            return "repo_home"
+        if (
+            parsed.netloc == "github.com"
+            and (
+                (
+                    len(tail) == 1
+                    and tail[0].lower() in {"readme", "readme.md", "readme.rst", "readme.markdown"}
+                )
+                or (
+                    tail[0] in {"blob", "raw"}
+                    and len(tail) == 3
+                    and tail[-1].lower() in {"readme", "readme.md", "readme.rst", "readme.markdown"}
+                )
+            )
+        ) or (
+            parsed.netloc == "raw.githubusercontent.com"
+            and len(tail) == 2
+            and tail[-1].lower() in {"readme", "readme.md", "readme.rst", "readme.markdown"}
+        ):
+            return "repo_home"
+        if is_repo_doc_path(tail, parsed.netloc):
+            return "subpath_doc"
+        return "repo_other"
+    return "web"
+
+
+def _matches_declared_prefix(parsed, candidate_url: str) -> bool:
+    declared_norm = normalize_url(candidate_url)
+    if not declared_norm:
+        return False
+    declared = urlsplit(declared_norm)
+    prefix = declared.path.rstrip("/")
+    return parsed.netloc == declared.netloc and (
+        parsed.path == prefix or parsed.path.startswith(prefix + "/")
+    )
+
+
+def classify_url(
+    url: str,
+    target_repo: str,
+    docs_url: str | None = None,
+    *,
+    extra_sources: list[str] | None = None,
+) -> Match | None:
     normalized = normalize_url(url)
     if not normalized:
         return None
@@ -117,14 +246,14 @@ def classify_url(url: str, target_repo: str, docs_url: str | None = None) -> Mat
             }
         if home:
             return Match(normalized, repo_id, "repo_home")
-    docs = normalize_url(docs_url) if docs_url else None
-    if docs:
-        declared = urlsplit(docs)
-        prefix = declared.path.rstrip("/")
-        if parsed.netloc == declared.netloc and (
-            parsed.path == prefix or parsed.path.startswith(prefix + "/")
-        ):
-            return Match(normalized, repo_id, "official_docs")
+    if docs_url and _matches_declared_prefix(parsed, docs_url):
+        return Match(normalized, repo_id, "official_docs")
+    for source_url in extra_sources or []:
+        if _matches_declared_prefix(parsed, source_url):
+            return Match(normalized, repo_id, "official_source")
     if repo_id == target_repo.lower():
+        tail = parts[2:]
+        if is_repo_doc_path(tail, parsed.netloc):
+            return Match(normalized, repo_id, "repo_doc")
         return Match(normalized, repo_id, "repo_related")
     return Match(normalized, repo_id, "external_repo" if repo_id else "third_party_mention")

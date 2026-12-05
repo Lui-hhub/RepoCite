@@ -131,3 +131,41 @@ def test_uninstall_cleans_skill_config_and_servers(frozen, tmp_path, monkeypatch
     assert main(["uninstall", "--keep-tool", "--skill-target", str(skill_dir)]) == 0
     capsys.readouterr()
     assert not cfg.exists()
+
+
+def test_cli_init_source_url_and_index_check(workspace, tmp_path, capsys):
+    assert (
+        main(
+            [
+                "init",
+                "--local",
+                str(workspace.root),
+                "--repo",
+                "https://github.com/sampleco/atlas-kit",
+                "--offline",
+                "--source-url",
+                "https://pypi.org/project/atlas-kit/",
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["extra_sources"] == ["https://pypi.org/project/atlas-kit"]
+    assert (
+        main(
+            [
+                "--workspace",
+                str(workspace.root),
+                "index-check",
+                "--run",
+                out["run_id"],
+                "--runner",
+                "manual",
+                "--export",
+                str(tmp_path / "idx.json"),
+            ]
+        )
+        == 0
+    )
+    idx_out = json.loads(capsys.readouterr().out)
+    assert (tmp_path / "idx.json").is_file() and idx_out["batch_id"].startswith("batch_")

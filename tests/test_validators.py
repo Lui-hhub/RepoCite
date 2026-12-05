@@ -142,14 +142,26 @@ def test_patch_rejections(frozen, proposal, field, value, message):
         verify_proposal(frozen, save_proposal(frozen, proposal))
 
 
-def test_stale_head(frozen, proposal):
+def test_non_doc_commit_allows_verify(frozen, proposal):
     subprocess.run(
-        ["git", "commit", "--allow-empty", "-m", "advance"],
+        ["git", "commit", "--allow-empty", "-m", "advance code"],
         cwd=frozen.root,
         check=True,
         capture_output=True,
     )
-    with pytest.raises(RepoCiteError, match="base_commit"):
+    verified = verify_proposal(frozen, save_proposal(frozen, proposal))
+    assert verified["head_advanced"] is True
+
+
+def test_doc_commit_rejects_verify(frozen, proposal):
+    (frozen.root / "README.md").write_text("# Atlas-Kit\nChanged committed doc.\n")
+    subprocess.run(
+        ["git", "commit", "-am", "modify doc"],
+        cwd=frozen.root,
+        check=True,
+        capture_output=True,
+    )
+    with pytest.raises(RepoCiteError, match="changed since init"):
         verify_proposal(frozen, save_proposal(frozen, proposal))
 
 
@@ -271,3 +283,91 @@ def test_proposal_create_rejections(frozen, proposal, file_name, new_text, messa
     ]
     with pytest.raises(RepoCiteError, match=message):
         verify_proposal(frozen, save_proposal(frozen, proposal))
+
+
+def test_source_suggestions_and_distribution_drafts_validation(frozen, proposal):
+    proposal["source_suggestions"] = [
+        {
+            "kind": "pypi",
+            "name": "atlas-kit PyPI package",
+            "target_url": "https://pypi.org/project/atlas-kit/",
+            "fact_ids": ["f1"],
+            "reason": "Increase high-authority indexable surfaces.",
+            "checklist": ["Publish sdist/wheel to PyPI", "Verify project_urls link back to GitHub"],
+        }
+    ]
+    proposal["distribution_drafts"] = [
+        {
+            "target_repo": "awesome-org/awesome-csv",
+            "entry_text": "- [atlas-kit](https://github.com/sampleco/atlas-kit) - Local Python 3.10+ CSV processor.",
+            "fact_ids": ["f1"],
+            "reason": "Hub repo appeared at rank #1 in baseline search results.",
+        }
+    ]
+    verified = verify_proposal(frozen, save_proposal(frozen, proposal))
+    assert len(verified["source_suggestions"]) == 1
+    assert len(verified["distribution_drafts"]) == 1
+
+    bad = dict(proposal)
+    bad["change_id"] = "change2"
+    bad["source_suggestions"] = [{**proposal["source_suggestions"][0], "fact_ids": ["f_unknown"]}]
+    with pytest.raises(RepoCiteError, match="known facts"):
+        verify_proposal(frozen, save_proposal(frozen, bad))
+
+
+def test_cross_run_change_id_reuse_and_legacy_db_migration(frozen, proposal, tmp_path):
+    from repocite.core.workspace import initialize
+
+    verify_proposal(frozen, save_proposal(frozen, proposal))
+    # A second run in the same repo can reuse change_id="change1".
+    ws2 = initialize(
+        frozen.root, "https://github.com/sampleco/atlas-kit", ["README.md"], offline=True
+    )
+    write_json(ws2.artifact("facts.json"), read_json(frozen.artifact("facts.json")))
+    verify_facts(ws2)
+    write_json(ws2.artifact("queries.json"), read_json(frozen.artifact("queries.json")))
+    queries2, _ = prepare_queries(ws2)
+    freeze_queries(ws2, queries2)
+    prop2 = {**proposal, "base_commit": ws2.run["base_commit"]}
+    verified2 = verify_proposal(ws2, save_proposal(ws2, prop2))
+    assert verified2["change_id"] == "change1"
+
+    # Legacy single-PK proposals table migrates cleanly to composite (run_id, change_id) PK.
+    from repocite import db
+
+    legacy_db = tmp_path / "legacy.db"
+    with sqlite3.connect(legacy_db) as raw_conn:
+        raw_conn.executescript(
+            """
+            CREATE TABLE runs (run_id TEXT PRIMARY KEY, repo_id TEXT NOT NULL, repo_url TEXT NOT NULL,
+             local_path TEXT NOT NULL, docs_url TEXT, allowed_files_json TEXT NOT NULL,
+             base_commit TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+            CREATE TABLE proposals (
+             change_id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES runs(run_id), base_commit TEXT NOT NULL,
+             published_commit TEXT, proposal_json_path TEXT NOT NULL, diff_path TEXT, metadata_updated INTEGER,
+             source_updated TEXT, search_version_evidence TEXT, eval_batch_id TEXT, verdict TEXT,
+             created_at TEXT NOT NULL, published_at TEXT, evaluated_at TEXT);
+            INSERT INTO runs VALUES ('r1','a/b','https://github.com/a/b','/tmp','https://x','["README.md"]','abc','initialized','t','t');
+            INSERT INTO runs VALUES ('r2','a/b','https://github.com/a/b','/tmp','https://x','["README.md"]','abc','initialized','t','t');
+            INSERT INTO proposals (change_id, run_id, base_commit, proposal_json_path, created_at)
+             VALUES ('c1','r1','abc','/tmp/c1.json','t');
+            """
+        )
+    with db.connect(legacy_db) as conn:
+        cols = conn.execute("PRAGMA table_info(proposals)").fetchall()
+        pk_map = {row[1]: row[5] for row in cols}
+        assert pk_map["run_id"] > 0 and pk_map["change_id"] > 0
+        db.insert(
+            conn,
+            "proposals",
+            {
+                "run_id": "r2",
+                "change_id": "c1",
+                "base_commit": "abc",
+                "proposal_json_path": "/tmp/c1_r2.json",
+                "created_at": "t",
+            },
+        )
+        assert (
+            conn.execute("SELECT COUNT(*) FROM proposals WHERE change_id='c1'").fetchone()[0] == 2
+        )

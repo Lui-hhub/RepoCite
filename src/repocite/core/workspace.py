@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 import subprocess
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -21,6 +20,7 @@ from repocite.core.common import (
     safe_id,
     write_json,
 )
+from repocite.core.github import find_gh_binary, public_github_client
 from repocite.core.url_matcher import normalize_url, repo_id_from_url
 
 
@@ -54,10 +54,11 @@ def github_metadata(repo_id: str) -> dict:
     errors = []
     payload = None
     method = None
-    if shutil.which("gh"):
+    gh_bin = find_gh_binary()
+    if gh_bin:
         try:
             proc = subprocess.run(
-                ["gh", "api", f"repos/{repo_id}"],
+                [gh_bin, "api", f"repos/{repo_id}"],
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -67,12 +68,12 @@ def github_metadata(repo_id: str) -> dict:
                 method = "gh_api"
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             errors.append(type(exc).__name__)
-    with httpx.Client(timeout=15, follow_redirects=True) as client:
+    with public_github_client(timeout=15) as client:
         if payload is None:
             try:
                 response = client.get(
                     f"https://api.github.com/repos/{repo_id}",
-                    headers={"Accept": "application/vnd.github+json", "User-Agent": "RepoCite/0.1"},
+                    headers={"Accept": "application/vnd.github+json"},
                 )
                 response.raise_for_status()
                 payload = response.json()
@@ -168,6 +169,7 @@ def initialize(
     mode: str = "hitl",
     seed_queries: list[str] | None = None,
     target_language: str = "auto",
+    extra_sources: list[str] | None = None,
 ) -> Workspace:
     if mode not in {"hitl", "fast"}:
         raise RepoCiteError(f"--mode must be 'hitl' or 'fast', got {mode!r}")
@@ -197,6 +199,15 @@ def initialize(
         raise RepoCiteError("--repo must point to the repository homepage")
     if docs_url and not normalize_url(docs_url):
         raise RepoCiteError("Invalid --docs-url")
+    cleaned_sources: list[str] = []
+    seen_sources: set[str] = set()
+    for src in extra_sources or []:
+        norm_src = normalize_url(src)
+        if not norm_src:
+            raise RepoCiteError(f"Invalid --source-url: {src}")
+        if norm_src not in seen_sources:
+            seen_sources.add(norm_src)
+            cleaned_sources.append(norm_src)
     files = list(dict.fromkeys(files))
     content = {f: safe_file(root, f).read_bytes() for f in files}
     for f in files:
@@ -237,6 +248,7 @@ def initialize(
         "mode": mode,
         "target_language": target_language,
         "seed_queries": cleaned_seeds,
+        "extra_sources": cleaned_sources,
         "created_at": now(),
     }
     write_json(directory / "repo_snapshot.json", snapshot, exclusive=True)

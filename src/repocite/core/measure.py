@@ -89,6 +89,18 @@ def ensure_comparable(workspace: Workspace, runner_name: str, config: RunnerConf
     return baseline
 
 
+def _batch_queries(workspace: Workspace, phase: str, is_probe: bool) -> list[dict]:
+    if is_probe and phase == "probe":
+        with workspace.connection() as conn:
+            return [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT * FROM queries WHERE run_id=? ORDER BY rowid", (workspace.run_id,)
+                ).fetchall()
+            ]
+    return frozen_queries(workspace)
+
+
 def create_batch(
     workspace: Workspace,
     runner_name: str,
@@ -103,11 +115,15 @@ def create_batch(
     if phase not in {"baseline", "probe", "post_eval", "recheck"}:
         raise RepoCiteError(f"Invalid phase {phase}")
     safe_id(runner_name)
-    queries = frozen_queries(workspace)
-    selected = [q for q in queries if not intents or q["intent_id"] in intents]
+    queries = _batch_queries(workspace, phase, bool(probe_queries))
+    selected = (
+        []
+        if probe_queries and phase == "probe"
+        else [q for q in queries if not intents or q["intent_id"] in intents]
+    )
     if intents and set(intents) - {q["intent_id"] for q in queries}:
         raise RepoCiteError("Unknown intent selection")
-    if not selected:
+    if not selected and not probe_queries:
         raise RepoCiteError("No queries selected")
     if phase != "probe":
         if config.kind == "cli" and not any(
@@ -257,12 +273,14 @@ def _persist(workspace: Workspace, observation: dict, raw: dict, path: Path) -> 
     if any(raw.get(key) != observation[key] for key in ("call_id", "batch_id", "query_text")):
         raise RepoCiteError("Raw observation does not match the immutable call plan")
     parsed = RunnerResult.model_validate(raw["parsed_result"]) if raw.get("parsed_result") else None
+    snapshot = workspace.snapshot
     metrics = (
         score(
             parsed,
             workspace.run["repo_id"],
             workspace.run["docs_url"],
-            project_name_ambiguous=workspace.snapshot.get("project_name_ambiguous", False),
+            project_name_ambiguous=snapshot.get("project_name_ambiguous", False),
+            extra_sources=snapshot.get("extra_sources") or [],
         )
         if parsed
         else {}
@@ -335,7 +353,18 @@ def execute_batch(workspace: Workspace, batch_id: str, progress=None) -> dict:
         raise RepoCiteError("Manual batch: export tasks and use import-results")
     if batch["prompt_hash"] != digest(PROMPT_TEMPLATE):
         raise RepoCiteError("Cannot resume a batch after the prompt template changed")
-    if batch["query_set_hash"] != json_digest(frozen_queries(workspace)):
+    with workspace.connection() as conn:
+        is_probe_only = (
+            batch["phase"] == "probe"
+            and conn.execute(
+                "SELECT 1 FROM observations WHERE batch_id=? AND query_id IS NOT NULL",
+                (batch_id,),
+            ).fetchone()
+            is None
+        )
+    if batch["query_set_hash"] != json_digest(
+        _batch_queries(workspace, batch["phase"], is_probe_only)
+    ):
         raise RepoCiteError("Cannot resume a batch after its frozen queries changed")
     with batch_lock(workspace, batch_id):
         with workspace.connection() as conn:

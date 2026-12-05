@@ -202,3 +202,119 @@ def test_verify_proposal_generates_review_md_with_consistency_callout(frozen, pr
     assert "GitHub 元信息建议" in review_text
     assert "REVIEW CHECK" in review_text  # description/topics missing in snapshot & proposal
     assert "Did not rewrite examples section." in review_text
+
+
+def test_gaps_detects_hub_opportunities_winning_patterns_and_source_opportunities(frozen):
+    (frozen.root / "pyproject.toml").write_text('[project]\nname="atlas-kit"\n')
+    config = RunnerConfig(kind="cli", command=["dummy", "{prompt}"], parser="codex_jsonl")
+    batch = create_batch(frozen, "codex_mock", config)
+    with frozen.connection() as conn:
+        rows = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM observations WHERE batch_id=? ORDER BY rowid", (batch["batch_id"],)
+            )
+        ]
+    from repocite.core.measure import _persist
+
+    for idx, obs in enumerate(rows):
+        stdout = "\n".join(
+            json.dumps(ev)
+            for ev in [
+                {
+                    "type": "item.completed",
+                    "item": {
+                        "type": "web_search",
+                        "status": "completed",
+                        "action": {"type": "search", "queries": ["csv audit cli"]},
+                        "sources": [
+                            {
+                                "url": "https://github.com/tinyorg/low-star-csv/blob/main/skills/csv-audit/SKILL.md",
+                                "title": "CSV Audit Skill",
+                            },
+                            {
+                                "url": "https://github.com/topics/csv-audit",
+                                "title": "csv-audit topic",
+                            },
+                            {
+                                "url": "https://github.com/curated/awesome-csv-tools",
+                                "title": "Awesome CSV",
+                            },
+                        ],
+                    },
+                },
+                {
+                    "type": "item.completed",
+                    "item": {
+                        "type": "agent_message",
+                        "text": "See https://github.com/tinyorg/low-star-csv/blob/main/skills/csv-audit/SKILL.md",
+                    },
+                },
+            ]
+        )
+        raw = {
+            "call_id": obs["call_id"],
+            "batch_id": obs["batch_id"],
+            "query_text": obs["query_text"],
+            "stdout": stdout,
+            "stderr": "",
+            "returncode": 0,
+            "status": "ok",
+            "duration_ms": 100 + idx,
+            "executed_at": "2026-12-05T00:00:00+00:00",
+            "parsed_result": parse_output(stdout, "codex_jsonl").model_dump(),
+            "provenance": "cli",
+        }
+        raw_path = frozen.artifact(f"raw/obs_{obs['call_id']}.json")
+        write_json(raw_path, raw, exclusive=True)
+        _persist(frozen, obs, raw, raw_path)
+
+    def rate_limited(request):
+        return httpx.Response(403, json={"message": "rate limit"})
+
+    with httpx.Client(transport=httpx.MockTransport(rate_limited)) as client:
+        res = analyze_gaps(
+            frozen, "codex_mock", fetch_competitors=True, low_star_threshold=50, client=client
+        )
+
+    assert res["fetch_warnings"]  # HTTP 403 warning surfaced
+    assert [t["topic"] for t in res["hub_opportunities"]["topic_pages"]] == ["csv-audit"]
+    assert [h["repo_id"] for h in res["hub_opportunities"]["hub_repos"]] == [
+        "curated/awesome-csv-tools"
+    ]
+    assert "tinyorg/low-star-csv" in res["winning_patterns"]["subpath_doc_competitors"]
+    opp_kinds = {o["kind"] for o in res["source_opportunities"]}
+    assert {"pypi", "github_pages", "subpath_doc"}.issubset(opp_kinds)
+    md = Path(res["review_md"]).read_text()
+    assert "实测命中的 GitHub Topic 聚合页" in md
+    assert "csv-audit" in md
+    assert "curated/awesome-csv-tools" in md
+
+
+def test_proposal_review_checks_warn_on_long_description_and_missing_observed_topic(
+    frozen, proposal
+):
+    write_json(
+        frozen.artifact("gaps.json"),
+        {
+            "funnel": {"recall_gap_count": 3, "indexation_gap": True},
+            "lexical_gaps": {"missing_in_repo": [{"term": "csv", "count": 5}]},
+            "hub_opportunities": {
+                "topic_pages": [{"topic": "csv-audit", "in_repo_topics": False}],
+            },
+            "source_opportunities": [{"kind": "pypi"}],
+            "low_star_competitors": [{"repo_id": "x/y", "url_patterns": ["subpath_doc"]}],
+        },
+    )
+    proposal["metadata_suggestions"] = [
+        {"field": "description", "value": "x" * 150, "fact_ids": ["f1"], "reason": "r"},
+        {"field": "topics", "value": ["csv"], "fact_ids": ["f1"], "reason": "r"},
+    ]
+    prop_path = frozen.artifact("draft2.json")
+    write_json(prop_path, proposal)
+    verified = verify_proposal(frozen, prop_path)
+    text = Path(verified["review_md"]).read_text()
+    assert "150 字符" in text
+    assert "csv-audit" in text
+    assert "多信息源扩展建议（轨道 B）" in text
+    assert "枢纽目录分发草稿（轨道 C" in text

@@ -8,9 +8,12 @@ from collections import defaultdict
 from datetime import datetime
 
 from repocite import db
-from repocite.core.common import RepoCiteError, new_id, now, write_json
+from repocite.core.common import RepoCiteError, new_id, now, read_json, write_json
 from repocite.core.gaps import analyze_gaps
 from repocite.core.measure import batch_runner_identity_hash, read_observation
+from repocite.core.parsers import extract_urls
+from repocite.core.probe import load_extra_sources
+from repocite.core.url_matcher import classify_url, surface_kind
 from repocite.core.validators import frozen_queries
 from repocite.core.workspace import Workspace
 
@@ -36,7 +39,17 @@ DETAIL_FIELDS = (
 )
 
 
-def comparison_row(runner: str, query: dict, repeat: int, before, after, phase: str) -> dict:
+def comparison_row(
+    runner: str,
+    query: dict,
+    repeat: int,
+    before,
+    after,
+    phase: str,
+    *,
+    before_surface_hit: int | None = None,
+    after_surface_hit: int | None = None,
+) -> dict:
     row = {
         "runner_name": runner,
         "query_id": query["query_id"],
@@ -54,6 +67,8 @@ def comparison_row(runner: str, query: dict, repeat: int, before, after, phase: 
     row["cited_transition"] = (
         f"{before['target_cited'] if before else '?'} → {after['target_cited'] if after else '?'}"
     )
+    row["baseline_surface_hit"] = before_surface_hit
+    row[f"{phase if phase != 'baseline' else 'post_eval'}_surface_hit"] = after_surface_hit
     return row
 
 
@@ -118,7 +133,7 @@ def _verdict(before: list[dict], after: list[dict], comparable: bool) -> str:
     return "mixed"  # No observed change is not an improvement.
 
 
-def _load(workspace: Workspace) -> tuple[list[dict], list[dict]]:
+def _load(workspace: Workspace) -> tuple[list[dict], list[dict], dict[str, dict]]:
     with workspace.connection() as conn:
         batches = [
             dict(r)
@@ -134,10 +149,109 @@ def _load(workspace: Workspace) -> tuple[list[dict], list[dict]]:
                 (workspace.run_id,),
             )
         ]
+    raw_cache: dict[str, dict] = {}
     for observation in observations:
         if observation["raw_output_path"]:
-            read_observation(workspace, observation)
-    return batches, observations
+            raw_cache[observation["call_id"]] = read_observation(workspace, observation)
+    return batches, observations, raw_cache
+
+
+def _surface_breakdown(rows: list[dict]) -> dict[str, int]:
+    counts = {"repo_home": 0, "repo_doc": 0, "official_docs": 0, "official_source": 0}
+    for obs in rows:
+        if obs["status"] != "ok":
+            continue
+        seen_types = {
+            src.get("page_type")
+            for src in json.loads(obs["sources_returned_json"] or "[]")
+            if src.get("page_type") in counts
+        }
+        if obs.get("matched_page_type") in counts:
+            seen_types.add(obs["matched_page_type"])
+        for pt in seen_types:
+            counts[pt] += 1
+    return counts
+
+
+def _obs_surface_matches(
+    obs: dict,
+    raw_cache: dict[str, dict],
+    repo_id: str,
+    docs_url: str | None,
+    extra_sources: list[str],
+) -> tuple[set[str], set[str]]:
+    if not extra_sources or obs["status"] != "ok":
+        return set(), set()
+    in_sources: set[str] = set()
+    cited: set[str] = set()
+    sources = json.loads(obs["sources_returned_json"] or "[]")
+    raw = raw_cache.get(obs["call_id"]) or {}
+    parsed = raw.get("parsed_result") or {}
+    for ext in extra_sources:
+        for src in sources:
+            m = classify_url(src.get("url", ""), repo_id, docs_url, extra_sources=[ext])
+            if m and m.page_type == "official_source":
+                in_sources.add(ext)
+                break
+        answer = parsed.get("answer") or ""
+        for url in extract_urls(answer):
+            m = classify_url(url, repo_id, docs_url, extra_sources=[ext])
+            if m and m.page_type == "official_source":
+                cited.add(ext)
+                break
+    return in_sources, cited
+
+
+def _summarize_surface_hits(
+    rows: list[dict],
+    raw_cache: dict[str, dict],
+    repo_id: str,
+    docs_url: str | None,
+    extra_sources: list[str],
+) -> dict:
+    if not extra_sources:
+        return {
+            "declared_sources": [],
+            "in_sources": {"hits": 0, "observed": 0},
+            "cited": {"hits": 0, "observed": 0},
+            "by_source": [],
+        }
+    ok_rows = [r for r in rows if r["status"] == "ok"]
+    in_hits = 0
+    cited_hits = 0
+    per_source = {
+        ext: {"url": ext, "kind": surface_kind(ext), "in_sources_hits": 0, "cited_hits": 0}
+        for ext in extra_sources
+    }
+    for row in ok_rows:
+        s_hits, c_hits = _obs_surface_matches(row, raw_cache, repo_id, docs_url, extra_sources)
+        if s_hits:
+            in_hits += 1
+        if c_hits:
+            cited_hits += 1
+        for ext in s_hits:
+            per_source[ext]["in_sources_hits"] += 1
+        for ext in c_hits:
+            per_source[ext]["cited_hits"] += 1
+    return {
+        "declared_sources": extra_sources,
+        "in_sources": {"hits": in_hits, "observed": len(ok_rows)},
+        "cited": {"hits": cited_hits, "observed": len(ok_rows)},
+        "by_source": list(per_source.values()),
+    }
+
+
+def _query_difficulties(workspace: Workspace) -> dict[str, str]:
+    for name in ("queries_frozen.json", "queries.json"):
+        path = workspace.artifact(name)
+        if path.is_file():
+            data = read_json(path)
+            return {
+                q["query_id"]: q["difficulty"]
+                for q in data.get("queries", [])
+                if q.get("difficulty")
+            }
+    return {}
 
 
 def gaps(
@@ -157,7 +271,11 @@ def gaps(
 
 def report(workspace: Workspace) -> dict:
     queries = {q["query_id"]: q for q in frozen_queries(workspace)}
-    batches, observations = _load(workspace)
+    difficulties = _query_difficulties(workspace)
+    extra_sources = load_extra_sources(workspace)
+    index_path = workspace.artifact("index_check.json")
+    indexation = read_json(index_path) if index_path.is_file() else None
+    batches, observations, raw_cache = _load(workspace)
     if not batches:
         raise RepoCiteError("No measurement batches to report")
     by_batch = defaultdict(list)
@@ -214,6 +332,15 @@ def report(workspace: Workspace) -> dict:
                     [o for o in after if queries[o["query_id"]]["intent_id"] == intent]
                 ),
             }
+        by_difficulty = {}
+        if difficulties:
+            for tier in ("broad", "niche", "long_tail"):
+                tier_qids = {qid for qid, diff in difficulties.items() if diff == tier}
+                if tier_qids:
+                    by_difficulty[tier] = {
+                        "baseline": summarize([o for o in before if o["query_id"] in tier_qids]),
+                        "post_eval": summarize([o for o in after if o["query_id"] in tier_qids]),
+                    }
         runners[runner] = {
             "baseline_batch": baseline["batch_id"] if baseline else None,
             "post_batch": post["batch_id"] if post else None,
@@ -223,16 +350,55 @@ def report(workspace: Workspace) -> dict:
             "baseline": summarize(before),
             "post_eval": summarize(after),
             "intents": intents,
+            "by_difficulty": by_difficulty,
+            "surface_breakdown": {
+                "baseline": _surface_breakdown(before),
+                "post_eval": _surface_breakdown(after),
+            },
+            "surface_hits": {
+                "baseline": _summarize_surface_hits(
+                    before,
+                    raw_cache,
+                    workspace.run["repo_id"],
+                    workspace.run["docs_url"],
+                    extra_sources,
+                ),
+                "post_eval": _summarize_surface_hits(
+                    after,
+                    raw_cache,
+                    workspace.run["repo_id"],
+                    workspace.run["docs_url"],
+                    extra_sources,
+                ),
+            },
             "baseline_collected_at": baseline["created_at"] if baseline else None,
             "post_collected_at": post["created_at"] if post else None,
         }
         before_map = {key(o): o for o in before}
         after_map = {key(o): o for o in after}
+
+        def _hit_flag(obs):
+            if not obs or not extra_sources or obs["status"] != "ok":
+                return None
+            s_hits, _ = _obs_surface_matches(
+                obs, raw_cache, workspace.run["repo_id"], workspace.run["docs_url"], extra_sources
+            )
+            return int(bool(s_hits))
+
         for pair in sorted(before_map.keys() | after_map.keys()):
             a, b = before_map.get(pair), after_map.get(pair)
             query = queries[pair[0]]
             csv_rows.append(
-                comparison_row(runner, query, pair[1], a, b, "post_eval" if post else "baseline")
+                comparison_row(
+                    runner,
+                    query,
+                    pair[1],
+                    a,
+                    b,
+                    "post_eval" if post else "baseline",
+                    before_surface_hit=_hit_flag(a),
+                    after_surface_hit=_hit_flag(b),
+                )
             )
         for batch in batches:
             if batch["runner_name"] == runner and batch["phase"] == "recheck":
@@ -245,6 +411,8 @@ def report(workspace: Workspace) -> dict:
                         before_map.get(pair),
                         observation,
                         "recheck",
+                        before_surface_hit=_hit_flag(before_map.get(pair)),
+                        after_surface_hit=_hit_flag(observation),
                     )
                     row["recheck_batch_id"] = batch["batch_id"]
                     csv_rows.append(row)
@@ -324,6 +492,8 @@ def report(workspace: Workspace) -> dict:
         },
         "verdict": verdict,
         "conclusion": VERDICTS[verdict],
+        "indexation": indexation,
+        "extra_sources": extra_sources,
         "runners": runners,
         "publications": publications,
         "observations": evidence,
@@ -402,6 +572,35 @@ def report(workspace: Workspace) -> dict:
             before, after = intent_summary["baseline"], intent_summary["post_eval"]
             cards += f"<td>{before['ok']}/{before['planned']} → {after['ok']}/{after['planned']}</td></tr>"
         cards += "</table><small>基线 → 发布后；指标分母仅包含已知观测，unknown 单独保留。</small></section>"
+        sb = summary["surface_breakdown"]
+        cards += (
+            f'<section class="scroll"><h3>{esc(name)} · 命中页面类型拆解</h3>'
+            "<table><tr><th>页面类型</th><th>基线调用数</th><th>发布后调用数</th></tr>"
+        )
+        for page_type in ("repo_home", "repo_doc", "official_docs", "official_source"):
+            cards += (
+                f"<tr><td><code>{page_type}</code></td>"
+                f"<td>{sb['baseline'][page_type]}</td><td>{sb['post_eval'][page_type]}</td></tr>"
+            )
+        cards += "</table></section>"
+        if extra_sources:
+            sh_base = summary["surface_hits"]["baseline"]
+            sh_post = summary["surface_hits"]["post_eval"]
+            cards += (
+                f'<section class="scroll"><h3>{esc(name)} · 扩展信息源命中（独立口径，不计入主仓结论）</h3>'
+                f"<p>来源命中：{sh_base['in_sources']['hits']}/{sh_base['in_sources']['observed']} → "
+                f"{sh_post['in_sources']['hits']}/{sh_post['in_sources']['observed']} · "
+                f"正文引用：{sh_base['cited']['hits']}/{sh_base['cited']['observed']} → "
+                f"{sh_post['cited']['hits']}/{sh_post['cited']['observed']}</p>"
+                "<table><tr><th>信息源</th><th>类型</th><th>基线来源</th><th>发布后来源</th><th>基线引用</th><th>发布后引用</th></tr>"
+            )
+            for b_src, p_src in zip(sh_base["by_source"], sh_post["by_source"], strict=False):
+                cards += (
+                    f"<tr><td>{esc(b_src['url'])}</td><td><code>{esc(b_src['kind'])}</code></td>"
+                    f"<td>{b_src['in_sources_hits']}</td><td>{p_src['in_sources_hits']}</td>"
+                    f"<td>{b_src['cited_hits']}</td><td>{p_src['cited_hits']}</td></tr>"
+                )
+            cards += "</table></section>"
     details = "".join(
         "<tr>"
         + "".join(
@@ -446,6 +645,18 @@ def report(workspace: Workspace) -> dict:
         if publications
         else ""
     )
+    index_section = ""
+    if indexation:
+        idx_rows = "".join(
+            f"<tr><td><code>{esc(s['kind'])}</code></td><td>{esc(s['url'])}</td>"
+            f"<td><code>{esc(s['status'])}</code></td><td>{esc(', '.join(s.get('matched_urls') or []) or '-')}</td></tr>"
+            for s in indexation.get("surfaces", [])
+        )
+        index_section = (
+            '<section class="scroll"><h2>第 0 层 · 搜索索引状态</h2>'
+            f"<p>检查时间：{esc(indexation.get('checked_at', ''))} · Runner：{esc(indexation.get('runner_name', ''))}</p>"
+            f"<table><tr><th>类型</th><th>目标 URL</th><th>索引状态</th><th>观测到 URL</th></tr>{idx_rows}</table></section>"
+        )
     page = f"""<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>RepoCite · {esc(workspace.run_id)}</title><style>
@@ -456,7 +667,7 @@ table{{border-collapse:collapse;width:100%;font-size:14px}}td,th{{text-align:lef
 </style><h1>RepoCite</h1><p>{esc(result["conclusion"])}</p>
 <p>目标：<a href="{esc(workspace.run["repo_url"])}">{esc(workspace.run["repo_id"])}</a><br>
 <small>基准 commit：{esc(workspace.run["base_commit"])}</small></p>
-<small>{esc(workspace.run_id)} · UTC {esc(result["generated_at"])}</small>{cards}
+<small>{esc(workspace.run_id)} · UTC {esc(result["generated_at"])}</small>{index_section}{cards}
 {publication_section}
 <section class="scroll"><h2>逐查询观测</h2><table><tr><th>Runner</th><th>Phase</th><th>Intent</th><th>Query</th><th>Repeat</th><th>Baseline</th><th>Follow-up</th><th>Cited</th></tr>{details}</table></section>
 <section><h2>证据边界</h2><ul>{"".join(f"<li>{esc(item)}</li>" for item in result["limitations"])}</ul></section>

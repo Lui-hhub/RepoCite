@@ -5,8 +5,27 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import httpx
+
+GH_FALLBACK_PATHS = (
+    "/snap/bin/gh",
+    "/opt/homebrew/bin/gh",
+    "/usr/local/bin/gh",
+)
+
+
+def find_gh_binary() -> str | None:
+    """Locate the GitHub CLI binary across PATH and common package-manager paths."""
+    if shutil.which("gh"):
+        return "gh"
+    candidates = [*GH_FALLBACK_PATHS, str(Path.home() / ".local/bin/gh")]
+    for candidate in candidates:
+        path = Path(candidate)
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
 
 
 def existing_github_token() -> str | None:
@@ -14,10 +33,11 @@ def existing_github_token() -> str | None:
         token = os.environ.get(name, "").strip()
         if token:
             return token
-    if shutil.which("gh"):
+    gh_bin = find_gh_binary()
+    if gh_bin:
         try:
             result = subprocess.run(
-                ["gh", "auth", "token", "--hostname", "github.com"],
+                [gh_bin, "auth", "token", "--hostname", "github.com"],
                 capture_output=True,
                 text=True,
                 timeout=5,

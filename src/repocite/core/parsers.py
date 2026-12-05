@@ -4,7 +4,7 @@ import json
 import re
 
 from repocite.core.common import RepoCiteError
-from repocite.core.url_matcher import classify_url, normalize_url
+from repocite.core.url_matcher import classify_url, normalize_url, surface_kind
 from repocite.models import RunnerResult, Source
 
 URL_RE = re.compile(r"https?://[^\s<>\[\]{}\"'`]+", re.IGNORECASE)
@@ -268,6 +268,7 @@ def score(
     docs_url: str | None = None,
     *,
     project_name_ambiguous: bool = False,
+    extra_sources: list[str] | None = None,
 ) -> dict:
     name = repo_id.split("/")[1]
     generic = (
@@ -290,7 +291,7 @@ def score(
     related = []
     sources = []
     for source in result.sources:
-        match = classify_url(source.url, repo_id, docs_url)
+        match = classify_url(source.url, repo_id, docs_url, extra_sources=extra_sources)
         if not match:
             continue
         entry = {
@@ -300,8 +301,11 @@ def score(
             "page_type": match.page_type,
         }
         sources.append(entry)
-        if match.page_type in {"repo_home", "official_docs"}:
+        if match.page_type in {"repo_home", "repo_doc", "official_docs"}:
             main.append(entry)
+        elif match.page_type == "official_source":
+            # Extended surfaces stay outside primary repo metrics to preserve comparability.
+            related.append({**entry, "surface_kind": surface_kind(match.url)})
         elif match.page_type == "repo_related":
             related.append(entry)
         # A generic third-party URL is not proof of a mention. It needs visible contextual evidence.
@@ -311,8 +315,8 @@ def score(
                 related.append(entry)
     cited = False
     for url in extract_urls(result.answer):
-        match = classify_url(url, repo_id, docs_url)
-        if match and match.page_type in {"repo_home", "official_docs"}:
+        match = classify_url(url, repo_id, docs_url, extra_sources=extra_sources)
+        if match and match.page_type in {"repo_home", "repo_doc", "official_docs"}:
             cited = True
     # Do not let an URL alone count as a textual project mention.
     prose = URL_RE.sub("", result.answer)

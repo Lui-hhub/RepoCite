@@ -1,5 +1,6 @@
 import csv
 import subprocess
+import sys
 from pathlib import Path
 
 import httpx
@@ -353,3 +354,79 @@ def test_two_runners_keep_independent_directions_and_counts(frozen, tmp_path):
         rows = list(csv.DictReader(source))
     assert len(rows) == 10
     assert {row["runner_name"] for row in rows} == {"runner_a", "runner_b"}
+
+
+def test_index_check_and_extra_source_surface_hits_stay_separate_from_verdict(frozen, tmp_path):
+    from repocite.core.probe import check_indexation
+
+    # 1) Manual index-check probe export
+    manual_cfg = RunnerConfig(kind="manual")
+    exported = check_indexation(
+        frozen,
+        "manual",
+        manual_cfg,
+        extra_sources=["https://pypi.org/project/atlas-kit/"],
+        export=tmp_path / "idx_pack.json",
+    )
+    assert len(read_json(Path(exported["export"]))["tasks"]) >= 2
+
+    # 2) CLI index-check with dummy python script returning repo + PyPI URLs
+    script = tmp_path / "fake_runner.py"
+    script.write_text(
+        "import json, sys\n"
+        "q = sys.argv[1]\n"
+        "url = 'https://pypi.org/project/atlas-kit/' if 'pypi.org' in q else 'https://github.com/sampleco/atlas-kit'\n"
+        "print(json.dumps({'type':'item.completed','item':{'type':'web_search','status':'completed','action':{'type':'search','queries':[q]},'sources':[{'url':url,'title':'Match'}]}}))\n"
+        "print(json.dumps({'type':'item.completed','item':{'type':'agent_message','text':'Found ' + url}}))\n"
+    )
+    cli_cfg = RunnerConfig(
+        kind="cli", command=[sys.executable, str(script), "{prompt}"], parser="codex_jsonl"
+    )
+    idx_res = check_indexation(
+        frozen,
+        "cli_probe",
+        cli_cfg,
+        extra_sources=["https://pypi.org/project/atlas-kit/"],
+    )
+    assert idx_res["repo_indexed"] is True
+    assert idx_res["surfaces"][0]["status"] == "indexed_observed"
+    assert idx_res["surfaces"][1]["status"] == "indexed_observed"
+
+    # 3) Report keeps primary verdict 'mixed' (0/5 -> 0/5) even when PyPI extra source hits in post_eval
+    baseline = create_batch(frozen, "manual", manual_cfg, "baseline")
+    fill(frozen, baseline, tmp_path, hit=False)
+    post = create_batch(frozen, "manual", manual_cfg, "post_eval")
+    pack = tmp_path / "post_pack.json"
+    export_manual(frozen, post["batch_id"], pack)
+    tasks = read_json(pack)["tasks"]
+    res_file = tmp_path / "post_results.json"
+    write_json(
+        res_file,
+        {
+            "batch_id": post["batch_id"],
+            "results": [
+                {
+                    "call_id": t["call_id"],
+                    "query_text": t["query_text"],
+                    "result": {
+                        "answer": "Use https://pypi.org/project/atlas-kit/ for CSV.",
+                        "searched": True,
+                        "sources": ["https://pypi.org/project/atlas-kit/"],
+                    },
+                    "raw_output": "Use https://pypi.org/project/atlas-kit/ for CSV.",
+                }
+                for t in tasks
+            ],
+        },
+    )
+    import_results(frozen, post["batch_id"], res_file)
+    rep = report(frozen)
+    assert rep["verdict"] == "mixed"  # Primary repo remained 0/5 -> 0/5!
+    assert rep["runners"]["manual"]["post_eval"]["target_cited"]["hits"] == 0
+    sh_post = rep["runners"]["manual"]["surface_hits"]["post_eval"]
+    assert sh_post["in_sources"]["hits"] == 5 and sh_post["cited"]["hits"] == 5
+    assert sh_post["by_source"][0]["kind"] == "pypi"
+    assert rep["indexation"]["repo_indexed"] is True
+    html_text = Path(rep["html"]).read_text(encoding="utf-8")
+    assert "扩展信息源命中" in html_text
+    assert "第 0 层 · 搜索索引状态" in html_text

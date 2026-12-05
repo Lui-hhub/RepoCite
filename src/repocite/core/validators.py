@@ -180,11 +180,10 @@ def make_create_diff(name: str, new: str) -> str:
 def verify_proposal(workspace: Workspace, path: Path) -> dict:
     proposal = Proposal.model_validate(read_json(path))
     safe_id(proposal.change_id)
-    if (
-        proposal.base_commit != workspace.run["base_commit"]
-        or git(workspace.root, "rev-parse", "HEAD") != proposal.base_commit
-    ):
-        raise RepoCiteError("Proposal base_commit does not match HEAD and the run snapshot")
+    if proposal.base_commit != workspace.run["base_commit"]:
+        raise RepoCiteError("Proposal base_commit does not match the run snapshot")
+    verified_head = git(workspace.root, "rev-parse", "HEAD")
+    head_advanced = verified_head != proposal.base_commit
     snapshot = workspace.snapshot
     for name, sha in snapshot["file_hashes"].items():
         if digest(safe_file(workspace.root, name).read_bytes()) != sha:
@@ -197,7 +196,12 @@ def verify_proposal(workspace: Workspace, path: Path) -> dict:
     allowed_files = set(json.loads(workspace.run["allowed_files_json"]))
     grouped_edits = defaultdict(list)
     creates = {}
-    for item in [*proposal.doc_edits, *proposal.metadata_suggestions]:
+    for item in [
+        *proposal.doc_edits,
+        *proposal.metadata_suggestions,
+        *proposal.source_suggestions,
+        *proposal.distribution_drafts,
+    ]:
         if not set(item.fact_ids).issubset(known):
             raise RepoCiteError("All fact_ids must reference verified, known facts")
     for edit in proposal.doc_edits:
@@ -273,7 +277,8 @@ def verify_proposal(workspace: Workspace, path: Path) -> dict:
     diff_path = destination.with_suffix(".diff")
     with workspace.connection() as conn:
         if conn.execute(
-            "SELECT 1 FROM proposals WHERE change_id=?", (proposal.change_id,)
+            "SELECT 1 FROM proposals WHERE run_id=? AND change_id=?",
+            (workspace.run_id, proposal.change_id),
         ).fetchone():
             raise RepoCiteError("change_id already exists; verified proposals are immutable")
         write_json(destination, proposal.model_dump(), exclusive=destination != path.resolve())
@@ -305,6 +310,8 @@ def verify_proposal(workspace: Workspace, path: Path) -> dict:
                 "expected_hashes": expected,
                 "hypothesis": proposal.hypothesis,
                 "status": proposal.status,
+                "verified_head": verified_head,
+                "head_advanced": head_advanced,
             },
         )
     review_path = write_proposal_review_md(workspace, proposal, diff)
@@ -313,5 +320,9 @@ def verify_proposal(workspace: Workspace, path: Path) -> dict:
         "diff": str(diff_path) if diff else None,
         "review_md": str(review_path),
         "status": proposal.status,
+        "verified_head": verified_head,
+        "head_advanced": head_advanced,
         "metadata_suggestions": [s.model_dump() for s in proposal.metadata_suggestions],
+        "source_suggestions": [s.model_dump() for s in proposal.source_suggestions],
+        "distribution_drafts": [d.model_dump() for d in proposal.distribution_drafts],
     }
